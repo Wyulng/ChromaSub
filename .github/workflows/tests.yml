@@ -6,20 +6,45 @@ on:
   pull_request:
 
 jobs:
-  pytest:
+  build-and-test:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-      - name: Install dependencies
+
+      - name: Install toolchain
         run: |
-          python -m pip install --upgrade pip
-          pip install -r requirements.txt
           sudo apt-get update
-          sudo apt-get install -y libegl1 libgl1 libxkbcommon0 libdbus-1-3
+          sudo apt-get install -y mingw-w64 g++ make python3 file
+
+      - name: Cross-compile 32-bit plugin and loader
+        run: make windows
+
+      - name: Verify PE32 and static runtime
+        run: |
+          file dist/chromasub_krkr.dll dist/chromasub_loader.exe
+          file dist/chromasub_krkr.dll | grep -q "PE32"
+          file dist/chromasub_loader.exe | grep -q "PE32"
+          echo "DLL imports:"
+          i686-w64-mingw32-objdump -p dist/chromasub_krkr.dll | grep "DLL Name"
+          echo "EXE imports:"
+          i686-w64-mingw32-objdump -p dist/chromasub_loader.exe | grep "DLL Name"
+          if i686-w64-mingw32-objdump -p dist/chromasub_krkr.dll | grep -qiE "libgcc|libstdc\+\+|libwinpthread"; then
+            echo "DLL depends on MinGW runtime"
+            exit 1
+          fi
+          if i686-w64-mingw32-objdump -p dist/chromasub_loader.exe | grep -qiE "libgcc|libstdc\+\+|libwinpthread"; then
+            echo "EXE depends on MinGW runtime"
+            exit 1
+          fi
+
       - name: Run unit tests
-        env:
-          QT_QPA_PLATFORM: offscreen
-        run: python -m pytest -q
+        run: make test
+
+      - name: Upload Windows artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: chromasub-win32
+          path: |
+            dist/chromasub_krkr.dll
+            dist/chromasub_loader.exe
+            config.example.json
