@@ -34,10 +34,91 @@ ChromaSub.outlineColor = 0x2A2724;
 ChromaSub.glowColor = 0x8A847C;
 ChromaSub.hairColor = 0xD8D2C8;
 
+function csWinPathToStorage(p) {
+    if (p === void || p === null) return "";
+    var s = "" + p;
+    var o = "";
+    for (var i = 0; i < s.length; i++) {
+        var ch = s.charAt(i);
+        if (ch == "\\") o += "/";
+        else o += ch;
+    }
+    if (o.length >= 2 && o.charAt(1) == ":") {
+        var drive = o.charAt(0);
+        o = "file://./" + drive + o.substring(2);
+    }
+    return o;
+}
+
+function csLogStorage() {
+    try {
+        if (typeof global.__ChromaSubLogStorage != "undefined" && global.__ChromaSubLogStorage !== void)
+            return "" + global.__ChromaSubLogStorage;
+    } catch (e) {}
+    try {
+        if (typeof global.__ChromaSubLogPath != "undefined" && global.__ChromaSubLogPath !== void)
+            return csWinPathToStorage(global.__ChromaSubLogPath);
+    } catch (e2) {}
+    try {
+        var app = "";
+        if (typeof System != "undefined" && System !== void) {
+            try { if (System.getenv !== void) app = "" + System.getenv("APPDATA"); } catch (eG) {}
+            try { if (app == "" && System.environment !== void) app = "" + System.environment["APPDATA"]; } catch (eE) {}
+        }
+        if (app != "") return csWinPathToStorage(app + "\\ChromaSub\\plugin.log");
+    } catch (e3) {}
+    return "";
+}
+
+function csAppendPluginLog(msg) {
+    var storage = csLogStorage();
+    if (storage == "") return;
+    var line = "[ChromaSub] " + msg;
+    try {
+        var ws = new TextWriteStream(storage, "a");
+        try { ws.write(line); } catch (eW) { try { ws.write(line + "\r\n"); } catch (eW2) {} }
+        try { ws.destruct(); } catch (eD) {}
+        return;
+    } catch (eA) {}
+    try {
+        var prev = "";
+        try {
+            if (Storages.isExistentStorage(storage)) {
+                var rs = new TextReadStream(storage);
+                try { prev = rs.read(0); } catch (eR0) { try { prev = rs.read(); } catch (eR1) {} }
+                try { rs.destruct(); } catch (eR2) {}
+            }
+        } catch (eR) {}
+        var ws2 = new TextWriteStream(storage);
+        ws2.write(prev + line + "\r\n");
+        try { ws2.destruct(); } catch (eD2) {}
+    } catch (eW3) {}
+}
+
 function csLog(msg) {
     try {
         if (typeof Debug != "undefined" && Debug !== void) Debug.message("[ChromaSub] " + msg);
     } catch (e) {}
+    try { csAppendPluginLog(msg); } catch (e2) {}
+}
+
+function csHexByte(n) {
+    n = n & 255;
+    var d = "0123456789ABCDEF";
+    return d.charAt((n >> 4) & 15) + d.charAt(n & 15);
+}
+
+function csIntToHex(c) {
+    c = csU32(c);
+    return "#" + csHexByte((c >> 16) & 255) + csHexByte((c >> 8) & 255) + csHexByte(c & 255);
+}
+
+function csColorLum(color) {
+    var c = csU32(color);
+    var r = (c >> 16) & 255;
+    var g = (c >> 8) & 255;
+    var b = c & 255;
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b;
 }
 
 function csTrim(s) {
@@ -232,19 +313,233 @@ function csIsSkin(r, g, b, hdeg, s, v) {
            (v >= 0.50) && (r > g) && (g >= b - 2) && ((r - g) < 55) && ((g - b) > 4);
 }
 
+function csLayerInt(layer, prop, fallback) {
+    try {
+        var v = layer[prop];
+        if (v !== void && v !== null) return int(v);
+    } catch (e) {}
+    return fallback;
+}
+
+function csNeedsCapture(layer) {
+    if (layer === void || layer === null) return true;
+    var iw = csLayerInt(layer, "imageWidth", 0);
+    var ih = csLayerInt(layer, "imageHeight", 0);
+    return iw < 4 || ih < 4;
+}
+
+function csChildBounds(layer, depth) {
+    var box = %[w: 0, h: 0];
+    if (layer === void || layer === null || depth > 6) return box;
+    var dw = csLayerInt(layer, "width", 0);
+    var dh = csLayerInt(layer, "height", 0);
+    var iw = csLayerInt(layer, "imageWidth", 0);
+    var ih = csLayerInt(layer, "imageHeight", 0);
+    if (dw > box.w) box.w = dw;
+    if (dh > box.h) box.h = dh;
+    if (iw > box.w) box.w = iw;
+    if (ih > box.h) box.h = ih;
+    var kids = void;
+    try { kids = layer.children; } catch (e) { return box; }
+    if (kids === void || kids === null) return box;
+    var n = 0;
+    try { n = kids.count; } catch (e2) { return box; }
+    for (var i = 0; i < n; i++) {
+        try {
+            var ch = kids[i];
+            if (ch === void || ch === null) continue;
+            var cb = csChildBounds(ch, depth + 1);
+            var cl = csLayerInt(ch, "left", 0);
+            var ct = csLayerInt(ch, "top", 0);
+            if (cl + cb.w > box.w) box.w = cl + cb.w;
+            if (ct + cb.h > box.h) box.h = ct + cb.h;
+        } catch (e3) {}
+    }
+    return box;
+}
+
+function csAbsPos(layer) {
+    var x = 0, y = 0;
+    var cur = layer;
+    for (var i = 0; i < 12; i++) {
+        if (cur === void || cur === null) break;
+        x += csLayerInt(cur, "left", 0);
+        y += csLayerInt(cur, "top", 0);
+        var nxt = void;
+        try { nxt = cur.parent; } catch (e) { break; }
+        if (nxt === void || nxt === null || nxt === cur) break;
+        cur = nxt;
+    }
+    return [x, y];
+}
+
+function csMakeTempLayer(w, h) {
+    var win = void;
+    try { if (typeof global.kag != "undefined") win = kag; } catch (e) {}
+    var tmp = void;
+    try { tmp = new Layer(win, null); } catch (e2) {
+        try { tmp = new Layer(win, kag.fore.base); } catch (e3) { return void; }
+    }
+    try { tmp.visible = false; } catch (e4) {}
+    try { tmp.setImageSize(w, h); } catch (e5) {
+        try { tmp.setSize(w, h); tmp.imageWidth = w; tmp.imageHeight = h; } catch (e6) {}
+    }
+    try { tmp.setSize(w, h); } catch (e7) {}
+    try { tmp.fillRect(0, 0, w, h, 0x00000000); } catch (e8) {}
+    return tmp;
+}
+
+function csSafePiledCopy(dst, dx, dy, src, sx, sy, sw, sh) {
+    if (dst === void || src === void || dst === null || src === null) return false;
+    if (sw < 1 || sh < 1) return false;
+    try {
+        dst.piledCopy(dx, dy, src, sx, sy, sw, sh);
+        return true;
+    } catch (e) {
+        try {
+            dst.copyRect(dx, dy, src, sx, sy, sw, sh);
+            return true;
+        } catch (e2) { return false; }
+    }
+}
+
+function csPiledChildren(dst, src, ox, oy, depth) {
+    if (dst === void || src === void || depth > 6) return;
+    var kids = void;
+    try { kids = src.children; } catch (e) { return; }
+    if (kids === void || kids === null) return;
+    var n = 0;
+    try { n = kids.count; } catch (e2) { return; }
+    for (var i = 0; i < n; i++) {
+        try {
+            var ch = kids[i];
+            if (ch === void || ch === null) continue;
+            try { if (!ch.visible) continue; } catch (eV) {}
+            var cl = ox + csLayerInt(ch, "left", 0);
+            var ct = oy + csLayerInt(ch, "top", 0);
+            var iw = csLayerInt(ch, "imageWidth", 0);
+            var ih = csLayerInt(ch, "imageHeight", 0);
+            if (iw >= 2 && ih >= 2) csSafePiledCopy(dst, cl, ct, ch, 0, 0, iw, ih);
+            csPiledChildren(dst, ch, cl, ct, depth + 1);
+        } catch (e3) {}
+    }
+}
+
+function csReleaseTempLayer(tmp) {
+    if (tmp === void || tmp === null) return;
+    try { tmp.visible = false; } catch (e) {}
+    try { tmp.invalidate(); } catch (e2) {
+        try { tmp.setImageSize(1, 1); } catch (e3) {}
+    }
+}
+
+function csCaptureLayer(src) {
+    var cap = %[layer: src, owned: false, reason: "direct"];
+    if (src === void || src === null) {
+        cap.reason = "no_layer";
+        return cap;
+    }
+    if (!csNeedsCapture(src)) return cap;
+    var box = csChildBounds(src, 0);
+    var w = box.w, h = box.h;
+    if (w < 4 || h < 4) {
+        try {
+            if (typeof global.kag != "undefined" && kag.fore !== void && kag.fore.base !== void) {
+                var bw = csLayerInt(kag.fore.base, "width", 0);
+                var bh = csLayerInt(kag.fore.base, "height", 0);
+                if (bw >= 4 && bh >= 4) {
+                    w = 280; if (w > bw) w = bw;
+                    h = 280; if (h > bh) h = bh;
+                }
+            }
+        } catch (eB) {}
+    }
+    if (w < 4 || h < 4) {
+        cap.reason = "too_small";
+        return cap;
+    }
+    if (w > 1280) w = 1280;
+    if (h > 1280) h = 1280;
+    var tmp = csMakeTempLayer(w, h);
+    if (tmp === void) {
+        cap.reason = "no_temp_layer";
+        return cap;
+    }
+    var copied = false;
+    try {
+        var iw = csLayerInt(src, "imageWidth", 0);
+        var ih = csLayerInt(src, "imageHeight", 0);
+        if (iw >= 2 && ih >= 2) copied = csSafePiledCopy(tmp, 0, 0, src, 0, 0, iw, ih) || copied;
+        csPiledChildren(tmp, src, 0, 0, 0);
+        copied = true;
+        if (csNeedsCapture(src)) {
+            try {
+                if (kag.fore !== void && kag.fore.base !== void) {
+                    var abs = csAbsPos(src);
+                    var ax = abs[0], ay = abs[1];
+                    var dw = csLayerInt(src, "width", w);
+                    var dh = csLayerInt(src, "height", h);
+                    if (dw < 4) dw = w;
+                    if (dh < 4) dh = h;
+                    if (ax < 400) {
+                        csSafePiledCopy(tmp, 0, 0, kag.fore.base, ax, ay, dw, dh);
+                    }
+                }
+            } catch (eF) {}
+        }
+    } catch (eCap) {
+        csReleaseTempLayer(tmp);
+        cap.reason = "capture_failed";
+        return cap;
+    }
+    cap.layer = tmp;
+    cap.owned = true;
+    cap.reason = copied ? "piledCopy" : "piledCopy";
+    return cap;
+}
+
+function csCaptureAvatarRegion() {
+    var cap = %[layer: void, owned: false, reason: "no_avatar"];
+    try {
+        if (typeof global.kag == "undefined" || kag.fore === void || kag.fore.base === void) return cap;
+        var base = kag.fore.base;
+        var bw = csLayerInt(base, "imageWidth", 0);
+        var bh = csLayerInt(base, "imageHeight", 0);
+        if (bw < 4) bw = csLayerInt(base, "width", 0);
+        if (bh < 4) bh = csLayerInt(base, "height", 0);
+        if (bw < 4 || bh < 4) return cap;
+        var w = 280; if (w > bw) w = bw;
+        var h = 280; if (h > bh) h = bh;
+        var tmp = csMakeTempLayer(w, h);
+        if (tmp === void) return cap;
+        var top = bh - h;
+        if (top < 0) top = 0;
+        csSafePiledCopy(tmp, 0, 0, base, 0, top, w, h);
+        csPiledChildren(tmp, base, 0, -top, 0);
+        cap.layer = tmp;
+        cap.owned = true;
+        cap.reason = "avatar_piledCopy";
+        return cap;
+    } catch (e) {
+        return cap;
+    }
+}
+
 function csSampleLayer(layer) {
     var result = %[ok: false, r: 200, g: 208, b: 220, reason: "none"];
     if (layer === void || layer === null) return result;
     var w = 0, h = 0;
     try { w = layer.imageWidth; } catch (e0) { try { w = layer.width; } catch (e1) { return result; } }
     try { h = layer.imageHeight; } catch (e2) { try { h = layer.height; } catch (e3) { return result; } }
-    if (w < 4 || h < 4) return result;
+    if (w < 4 || h < 4) { result.reason = "too_small"; return result; }
     var stepX = int(w / 64); if (stepX < 1) stepX = 1;
     var stepY = int(h / 64); if (stepY < 1) stepY = 1;
     var hairR = [], hairG = [], hairB = [], hairH = [], hairS = [], hairV = [];
     var skin = 0, counted = 0, dark = 0, light = 0, leftover = 0;
     for (var y = 0; y < h; y += stepY) {
+        if (y < 0 || y >= h) continue;
         for (var x = 0; x < w; x += stepX) {
+            if (x < 0 || x >= w) continue;
             var pix = 0;
             try { pix = csU32(layer.getMainPixel(x, y)); } catch (ePix) { continue; }
             var a = (pix >> 24) & 255;
@@ -406,29 +701,67 @@ function csOverrideColor(key) {
     return void;
 }
 
+function csSamplePortrait(speakerKey) {
+    var sample = %[ok: false, r: 200, g: 208, b: 220, reason: "none"];
+    var cap = %[layer: void, owned: false, reason: "none"];
+    try {
+        var layer = csFindPortrait(speakerKey);
+        if (layer !== void && layer !== null) {
+            cap = csCaptureLayer(layer);
+            if (cap.layer !== void && cap.layer !== null) sample = csSampleLayer(cap.layer);
+            if (cap.owned) sample.reason = sample.reason + "+" + cap.reason;
+        }
+        if ((!sample.ok && sample.reason.indexOf("black_hair") < 0 && sample.reason.indexOf("silver_hair") < 0) ||
+            sample.reason.indexOf("too_small") >= 0 || sample.reason.indexOf("none") >= 0 ||
+            sample.reason.indexOf("transparent") >= 0) {
+            var faceCap = csCaptureAvatarRegion();
+            try {
+                if (faceCap.layer !== void && faceCap.layer !== null) {
+                    var faceSample = csSampleLayer(faceCap.layer);
+                    if (faceSample.ok || faceSample.reason == "black_hair" || faceSample.reason == "silver_hair") {
+                        sample = faceSample;
+                        sample.reason = sample.reason + "+" + faceCap.reason;
+                    }
+                }
+            } catch (eFace) {}
+            if (faceCap.owned) csReleaseTempLayer(faceCap.layer);
+        }
+    } catch (eS) {
+        sample.reason = "sample_failed";
+    }
+    if (cap.owned) csReleaseTempLayer(cap.layer);
+    return sample;
+}
+
 function csPaletteForSpeaker(name) {
-    var pal = %[hair: 0xD8D2C8, outline: 0x2A2724, glow: 0x8A847C, narration: true];
+    var pal = %[hair: 0xD8D2C8, outline: 0x2A2724, glow: 0x8A847C, narration: true, reason: "narration"];
     if (csIsBlank(name)) return pal;
     var key = csNormalize(name);
     if (ChromaSub.cache[key] !== void) return ChromaSub.cache[key];
     var ov = csOverrideColor(key);
     var r, g, b;
+    var reason = "fallback";
     if (ov !== void) {
         var n = csHexToInt(ov);
         r = (n >> 16) & 255; g = (n >> 8) & 255; b = n & 255;
+        reason = "override";
     } else {
-        var layer = csFindPortrait(key);
-        var sample = csSampleLayer(layer);
+        var sample = csSamplePortrait(key);
         r = sample.r; g = sample.g; b = sample.b;
-        if (sample.reason == "black_hair") { r = 0x2C; g = 0x2C; b = 0x32; }
-        if (sample.reason == "silver_hair") { r = 0xE4; g = 0xE6; b = 0xEE; }
+        reason = sample.reason;
+        if (sample.reason.indexOf("black_hair") >= 0) { r = 0x2C; g = 0x2C; b = 0x32; reason = sample.reason; }
+        if (sample.reason.indexOf("silver_hair") >= 0) { r = 0xE4; g = 0xE6; b = 0xEE; reason = sample.reason; }
+        if (!sample.ok && sample.reason.indexOf("black_hair") < 0 && sample.reason.indexOf("silver_hair") < 0) {
+            reason = "fallback:" + sample.reason;
+        }
     }
     var d = csDeriveOutlineGlow(r, g, b);
     pal = %[
         hair: csRgbToInt(r, g, b),
         outline: csRgbToInt(d[0], d[1], d[2]),
         glow: csRgbToInt(d[3], d[4], d[5]),
-        narration: false
+        narration: false,
+        reason: reason
     ];
     ChromaSub.cache[key] = pal;
     return pal;
@@ -539,6 +872,16 @@ function csStyleNameLayer(layer, tag) {
     csScaleFont(layer, ChromaSub.cfg.speakerFontScale, tag);
 }
 
+function csForwardDrawText(self, orig, x, y, text, color, opa, aa, sl, sc, sw, ox, oy) {
+    // Prefer the native class method so an instance override cannot recurse.
+    try {
+        if (typeof Layer != "undefined" && Layer !== void && Layer.drawText !== void) {
+            return (Layer.drawText incontextof self)(x, y, text, color, opa, aa, sl, sc, sw, ox, oy);
+        }
+    } catch (eNative) {}
+    return (orig incontextof self)(x, y, text, color, opa, aa, sl, sc, sw, ox, oy);
+}
+
 function csWrapDrawText(layer, tag) {
     if (layer === void || layer === null) return;
     try {
@@ -547,34 +890,74 @@ function csWrapDrawText(layer, tag) {
         if (orig === void) return;
         layer.__chromasubOrigDrawText = orig;
         layer.drawText = function(x, y, text, color, opa, aa, sl, sc, sw, ox, oy) {
+            var self = this;
+            if (self === void || self === null) self = layer;
+            var ret = void;
             try {
-                if (ChromaSub.enabled && ChromaSub.cfg.glowStrength > 0.01) {
-                    var glowLevel = int(40 + 90 * ChromaSub.cfg.glowStrength);
-                    var glowWidth = 1;
-                    if (ChromaSub.cfg.glowStrength >= 0.55) glowWidth = 2;
-                    (orig incontextof layer)(x, y, text, ChromaSub.glowColor, opa, aa,
-                        glowLevel, ChromaSub.glowColor, glowWidth, 0, 0);
+                if (self.__chromasubInDraw) {
+                    return (orig incontextof self)(x, y, text, color, opa, aa, sl, sc, sw, ox, oy);
                 }
-            } catch (eGlow) {}
+            } catch (eRe) {}
+            try { self.__chromasubInDraw = true; } catch (eIn) {}
             try {
-                var useColor = 0xFFFFFF;
-                var edgeLevel = sl;
-                var edgeColor = sc;
-                var edgeWidth = sw;
-                if (ChromaSub.enabled) {
-                    useColor = 0xFFFFFF;
-                    edgeLevel = 512;
-                    edgeColor = ChromaSub.outlineColor;
-                    if (edgeWidth === void || edgeWidth < 1) edgeWidth = 1;
+                if (opa === void) opa = 255;
+                if (aa === void) aa = true;
+                if (sl === void) sl = 0;
+                if (sc === void) sc = 0;
+                if (sw === void) sw = 0;
+                if (ox === void) ox = 0;
+                if (oy === void) oy = 0;
+                if (!ChromaSub.enabled) {
+                    ret = csForwardDrawText(self, orig, x, y, text, color, opa, aa, sl, sc, sw, ox, oy);
                 } else {
-                    useColor = color;
+                    var lum = 255.0;
+                    try { lum = csColorLum(color); } catch (eL) {}
+                    var shadowPass = (lum < 140.0);
+                    var drew = false;
+                    if (shadowPass) {
+                        try {
+                            var glowW = 1;
+                            if (ChromaSub.cfg.glowStrength >= 0.55) glowW = 2;
+                            var glowLevel = int(40 + 90 * ChromaSub.cfg.glowStrength);
+                            if (ChromaSub.cfg.glowStrength > 0.01) {
+                                csForwardDrawText(self, orig, x, y, text, ChromaSub.glowColor, opa, aa,
+                                    glowLevel, ChromaSub.glowColor, glowW, 0, 0);
+                            }
+                            var edgeW = sw;
+                            if (edgeW === void || edgeW < 1) edgeW = 1;
+                            ret = csForwardDrawText(self, orig, x, y, text, ChromaSub.outlineColor, opa, aa,
+                                512, ChromaSub.outlineColor, edgeW, ox, oy);
+                            drew = true;
+                        } catch (eShadow) {}
+                    }
+                    if (!drew) {
+                        try {
+                            if (ChromaSub.cfg.glowStrength > 0.01) {
+                                var glowLevel2 = int(40 + 90 * ChromaSub.cfg.glowStrength);
+                                var glowWidth = 1;
+                                if (ChromaSub.cfg.glowStrength >= 0.55) glowWidth = 2;
+                                csForwardDrawText(self, orig, x, y, text, ChromaSub.glowColor, opa, aa,
+                                    glowLevel2, ChromaSub.glowColor, glowWidth, 0, 0);
+                            }
+                        } catch (eGlow) {}
+                        try {
+                            var edgeWidth = sw;
+                            if (edgeWidth === void || edgeWidth < 1) edgeWidth = 1;
+                            ret = csForwardDrawText(self, orig, x, y, text, 0xFFFFFF, opa, aa,
+                                512, ChromaSub.outlineColor, edgeWidth, ox, oy);
+                        } catch (eDraw) {
+                            ret = csForwardDrawText(self, orig, x, y, text, color, opa, aa, sl, sc, sw, ox, oy);
+                        }
+                    }
                 }
-                return (orig incontextof layer)(x, y, text, useColor, opa, aa, edgeLevel, edgeColor, edgeWidth, ox, oy);
-            } catch (eDraw) {
-                return (orig incontextof layer)(x, y, text, color, opa, aa, sl, sc, sw, ox, oy);
+            } catch (eAll) {
+                try { ret = (orig incontextof self)(x, y, text, color, opa, aa, sl, sc, sw, ox, oy); } catch (eOrig) {}
             }
+            try { self.__chromasubInDraw = false; } catch (eOut) {}
+            return ret;
         };
         layer.__chromasubDrawWrapped = true;
+        try { layer.__chromasubDrawTag = tag; } catch (eT) {}
     } catch (e) {}
 }
 
@@ -600,8 +983,11 @@ function csHookMessageLayer(ml, pageTag) {
             ml.processCh = function(ch) {
                 try {
                     if (ChromaSub.enabled) {
+                        csHookMessageLayer(ml, pageTag);
+                        try { if (ml.textLayer !== void) csStyleTextLayer(ml.textLayer, pageTag + ".text"); } catch (eTx) {}
+                        try { if (ml.nameLayer !== void) csStyleNameLayer(ml.nameLayer, pageTag + ".name"); } catch (eNm) {}
+                        try { if (ml.lineLayer !== void) csStyleTextLayer(ml.lineLayer, pageTag + ".line"); } catch (eLn) {}
                         csStyleTextLayer(ml, pageTag + ".msg");
-                        try { if (ml.lineLayer !== void) csWrapDrawText(ml.lineLayer, pageTag + ".line"); } catch (eL) {}
                     }
                 } catch (eHook) {}
                 try {
@@ -613,6 +999,7 @@ function csHookMessageLayer(ml, pageTag) {
             ml.__chromasubProcessWrapped = true;
         }
     } catch (e) {}
+    try { if (ml.textLayer !== void) csWrapDrawText(ml.textLayer, pageTag + ".text"); } catch (eTx2) {}
     try { if (ml.nameLayer !== void) csWrapDrawText(ml.nameLayer, pageTag + ".name"); } catch (eN) {}
     try { if (ml.lineLayer !== void) csWrapDrawText(ml.lineLayer, pageTag + ".line"); } catch (eT) {}
     try { csWrapDrawText(ml, pageTag + ".self"); } catch (eS) {}
@@ -638,20 +1025,32 @@ function csApplyCurrentStyles() {
             csStyleTextLayer(ml, tag + ".msg");
             try { if (ml.nameLayer !== void) csStyleNameLayer(ml.nameLayer, tag + ".name"); } catch (eN) {}
             try { if (ml.textLayer !== void) csStyleTextLayer(ml.textLayer, tag + ".text"); } catch (eT) {}
+            try { if (ml.lineLayer !== void) csStyleTextLayer(ml.lineLayer, tag + ".line"); } catch (eL) {}
         } catch (e) {}
     });
 }
 
 function csOnSpeaker(name) {
     try {
+        var pal;
         if (csIsBlank(name)) {
             ChromaSub.currentSpeaker = "";
             ChromaSub.currentKey = "";
-            csApplyPalette(%[hair: 0xD8D2C8, outline: 0x2A2724, glow: 0x8A847C, narration: true]);
+            pal = %[hair: 0xD8D2C8, outline: 0x2A2724, glow: 0x8A847C, narration: true, reason: "narration"];
+            csApplyPalette(pal);
+            csLog("drawName speaker=\"\" key=\"\" narration=true");
+            csLog("palette speaker=\"\" hair=#D8D2C8 outline=#2A2724 glow=#8A847C reason=narration");
         } else {
             ChromaSub.currentSpeaker = "" + name;
             ChromaSub.currentKey = csNormalize(name);
-            csApplyPalette(csPaletteForSpeaker(name));
+            pal = csPaletteForSpeaker(name);
+            csApplyPalette(pal);
+            csLog("drawName speaker=\"" + ChromaSub.currentSpeaker + "\" key=\"" + ChromaSub.currentKey + "\" narration=false");
+            var reason = "sampled";
+            try { if (pal.reason !== void) reason = "" + pal.reason; } catch (eR) {}
+            csLog("palette speaker=\"" + ChromaSub.currentSpeaker + "\" hair=" + csIntToHex(pal.hair) +
+                " outline=" + csIntToHex(pal.outline) + " glow=" + csIntToHex(pal.glow) +
+                " reason=" + reason);
         }
         csApplyCurrentStyles();
     } catch (e) {
@@ -673,8 +1072,17 @@ ChromaSub.reload = function(cfg) {
         }
         ChromaSub.enabled = ChromaSub.cfg.enabled ? true : false;
         ChromaSub.cache = %[];
+        try {
+            if (!ChromaSub.installed) ChromaSub.install();
+            else {
+                csEachMessage0(function(ml, tag) {
+                    try { csHookMessageLayer(ml, tag); } catch (eH) {}
+                });
+            }
+        } catch (eInst) {}
         if (ChromaSub.enabled) csOnSpeaker(ChromaSub.currentSpeaker);
         else ChromaSub.restoreStyles();
+        csLog("reload complete enabled=" + ChromaSub.enabled);
     } catch (e) {
         csLog("reload failed: " + e.message);
     }

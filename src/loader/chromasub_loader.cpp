@@ -64,14 +64,17 @@ struct FoundWindow {
 };
 
 BOOL CALLBACK EnumFindKrkr(HWND hwnd, LPARAM lp) {
-    auto* found = reinterpret_cast<std::vector<FoundWindow>*>(lp);
-    if (!IsWindowVisible(hwnd)) return TRUE;
-    wchar_t cls[128] = {};
-    GetClassNameW(hwnd, cls, 127);
-    if (wcscmp(cls, CHROMASUB_WNDCLASS) != 0) return TRUE;
-    DWORD pid = 0;
-    GetWindowThreadProcessId(hwnd, &pid);
-    found->push_back(FoundWindow{hwnd, pid});
+    try {
+        auto* found = reinterpret_cast<std::vector<FoundWindow>*>(lp);
+        if (!IsWindowVisible(hwnd)) return TRUE;
+        wchar_t cls[128] = {};
+        GetClassNameW(hwnd, cls, 127);
+        if (wcscmp(cls, CHROMASUB_WNDCLASS) != 0) return TRUE;
+        DWORD pid = 0;
+        GetWindowThreadProcessId(hwnd, &pid);
+        found->push_back(FoundWindow{hwnd, pid});
+    } catch (...) {
+    }
     return TRUE;
 }
 
@@ -133,7 +136,6 @@ int count_v2link_plugins(DWORD pid) {
     int n = 0;
     if (Module32FirstW(snap, &me)) {
         do {
-            // We cannot GetProcAddress on a remote module easily; count .dll / .tpm names.
             std::wstring mod = me.szModule;
             if (mod.size() >= 4) {
                 auto ext = mod.substr(mod.size() - 4);
@@ -175,13 +177,17 @@ bool inject_dll(DWORD pid, const std::wstring& dllPath) {
         CloseHandle(proc);
         return false;
     }
-    WaitForSingleObject(th, 8000);
+    DWORD wait = WaitForSingleObject(th, 8000);
     DWORD exitCode = 0;
     GetExitCodeThread(th, &exitCode);
     CloseHandle(th);
-    VirtualFreeEx(proc, remote, 0, MEM_RELEASE);
+    if (wait == WAIT_OBJECT_0) {
+        VirtualFreeEx(proc, remote, 0, MEM_RELEASE);
+    }
+    // If LoadLibrary is still running, leak the remote path buffer rather than
+    // freeing memory the game thread is still reading.
     CloseHandle(proc);
-    if (!exitCode) {
+    if (wait != WAIT_OBJECT_0 || !exitCode) {
         println("LoadLibraryW 注入失败");
         return false;
     }
@@ -190,7 +196,7 @@ bool inject_dll(DWORD pid, const std::wstring& dllPath) {
 
 bool free_dll(DWORD pid) {
     HMODULE remote = remote_module(pid, CHROMASUB_DLL_NAME);
-    if (!remote) return true;
+    if (!remote) return true;  // already detached
     HANDLE proc = OpenProcess(PROCESS_CREATE_THREAD | PROCESS_QUERY_INFORMATION | PROCESS_VM_OPERATION |
                                   PROCESS_VM_WRITE | PROCESS_VM_READ,
                               FALSE, pid);
@@ -202,15 +208,17 @@ bool free_dll(DWORD pid) {
         CloseHandle(proc);
         return false;
     }
-    WaitForSingleObject(th, 8000);
+    DWORD wait = WaitForSingleObject(th, 8000);
     CloseHandle(th);
     CloseHandle(proc);
-    return true;
+    if (wait != WAIT_OBJECT_0) return false;
+    return !module_loaded(pid, CHROMASUB_DLL_NAME);
 }
 
 LRESULT send_msg(HWND hwnd, UINT msg) {
     DWORD_PTR result = 0;
-    SendMessageTimeoutW(hwnd, msg, 0, 0, SMTO_ABORTIFHUNG, 5000, &result);
+    if (!hwnd) return 0;
+    SendMessageTimeoutW(hwnd, msg, 0, 0, SMTO_ABORTIFHUNG, 8000, &result);
     return (LRESULT)result;
 }
 
@@ -222,6 +230,25 @@ bool wait_until_ready(DWORD pid, int timeoutMs) {
         Sleep(200);
     }
     return find_window_for_pid(pid) != nullptr;
+}
+
+bool wait_for_ping(DWORD pid, int attempts) {
+    for (int i = 0; i < attempts; ++i) {
+        HWND hwnd = find_window_for_pid(pid);
+        if (hwnd && send_msg(hwnd, WM_CHROMASUB_PING) == (LRESULT)CHROMASUB_PING_MAGIC) return true;
+        Sleep(100);
+    }
+    return false;
+}
+
+bool wait_for_unready(DWORD pid, int attempts) {
+    for (int i = 0; i < attempts; ++i) {
+        HWND hwnd = find_window_for_pid(pid);
+        if (!hwnd) return true;
+        if (send_msg(hwnd, WM_CHROMASUB_PING) != (LRESULT)CHROMASUB_PING_MAGIC) return true;
+        Sleep(50);
+    }
+    return false;
 }
 
 DWORD pid_from_launch(const std::wstring& path) {
@@ -290,9 +317,7 @@ bool pick_target(DWORD explicitPid, DWORD& pid, HWND& hwnd) {
     return false;
 }
 
-}  // namespace
-
-int wmain(int argc, wchar_t** argv) {
+int run_loader(int argc, wchar_t** argv) {
     SetConsoleOutputCP(CP_UTF8);
     chromasub::ensure_default_config(chromasub::config_path());
 
@@ -335,7 +360,6 @@ int wmain(int argc, wchar_t** argv) {
         wait_until_ready(pid, 30000);
         hwnd = find_window_for_pid(pid);
         if (!hwnd) {
-            // Launcher may have spawned the real game process.
             auto wins = find_krkr_windows();
             if (!wins.empty()) {
                 pid = wins[0].pid;
@@ -365,13 +389,10 @@ int wmain(int argc, wchar_t** argv) {
         } else {
             println("插件已在进程中，发送初始化/重载");
         }
-        for (int i = 0; i < 40; ++i) {
-            hwnd = find_window_for_pid(pid);
-            if (hwnd && send_msg(hwnd, WM_CHROMASUB_PING) == (LRESULT)CHROMASUB_PING_MAGIC) break;
-            Sleep(100);
-        }
+        wait_for_ping(pid, 40);
         hwnd = find_window_for_pid(pid);
         if (hwnd) {
+            // INIT installs once; a second INIT/RELOAD is a no-op reload of config.
             send_msg(hwnd, WM_CHROMASUB_INIT);
             send_msg(hwnd, WM_CHROMASUB_RELOAD);
         }
@@ -385,14 +406,29 @@ int wmain(int argc, wchar_t** argv) {
     }
 
     if (mode == "reload") {
+        if (!module_loaded(pid, CHROMASUB_DLL_NAME)) {
+            println("插件未附加，请先 --attach");
+            return 7;
+        }
+        LRESULT ping = send_msg(hwnd, WM_CHROMASUB_PING);
+        if (ping != (LRESULT)CHROMASUB_PING_MAGIC) {
+            send_msg(hwnd, WM_CHROMASUB_INIT);
+            wait_for_ping(pid, 20);
+            hwnd = find_window_for_pid(pid);
+        }
         LRESULT r = send_msg(hwnd, WM_CHROMASUB_RELOAD);
         println(r ? "已热重载 config.json" : "重载消息已发送（若插件未附加请先 --attach）");
         return 0;
     }
 
     if (mode == "detach") {
+        if (!module_loaded(pid, CHROMASUB_DLL_NAME)) {
+            println("插件未附加，无需卸载");
+            return 0;
+        }
         send_msg(hwnd, WM_CHROMASUB_UNLOAD);
-        Sleep(200);
+        wait_for_unready(pid, 40);
+        Sleep(50);
         if (!free_dll(pid)) {
             println("FreeLibrary 失败，窗口过程应已恢复");
             return 6;
@@ -403,4 +439,15 @@ int wmain(int argc, wchar_t** argv) {
 
     usage();
     return 1;
+}
+
+}  // namespace
+
+int wmain(int argc, wchar_t** argv) {
+    try {
+        return run_loader(argc, argv);
+    } catch (...) {
+        println("loader: unexpected C++ exception");
+        return 10;
+    }
 }

@@ -15,7 +15,7 @@ WIN_FLAGS := -std=c++17 -Os -s -Wall -Wextra -Wno-cast-function-type -Isrc -D_WI
 STATIC := -static -static-libgcc -static-libstdc++
 WIN_LIBS := -luser32 -lgdi32 -lkernel32
 
-COMMON_SRC := src/common/color.cpp src/common/config.cpp src/common/json.cpp src/common/kanji.cpp
+COMMON_SRC := src/common/color.cpp src/common/config.cpp src/common/json.cpp src/common/kanji.cpp src/common/diag.cpp src/common/lifecycle.cpp
 
 .PHONY: all windows test clean embed check-static
 

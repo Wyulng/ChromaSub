@@ -1,7 +1,9 @@
 #include "../src/common/color.hpp"
 #include "../src/common/config.hpp"
+#include "../src/common/diag.hpp"
 #include "../src/common/json.hpp"
 #include "../src/common/kanji.hpp"
+#include "../src/common/lifecycle.hpp"
 #include "../src/common/protocol.hpp"
 
 #include <cmath>
@@ -239,6 +241,84 @@ static void test_hex_roundtrip() {
     CHECK(!hex_to_rgb("xyz", c));
 }
 
+static void test_piledcopy_capture_and_logs() {
+    CHECK(layer_needs_capture(1, 1));
+    CHECK(layer_needs_capture(1, 220));
+    CHECK(!layer_needs_capture(180, 220));
+    CHECK(win_path_to_storage("C:\\Users\\x\\AppData\\Roaming\\ChromaSub\\plugin.log") ==
+          "file://./c/Users/x/AppData/Roaming/ChromaSub/plugin.log");
+
+    // EnvGraphicLayer stand-in: parent bitmap is 1x1, artwork lives on a child.
+    const int cw = 180, ch = 220;
+    std::vector<Rgba> child(cw * ch, Rgba{0, 0, 0, 0});
+    for (int y = 0; y < ch; ++y) {
+        for (int x = 0; x < cw; ++x) {
+            float nx = (x - 90) / 70.0f;
+            float ny = (y - 90) / 80.0f;
+            if (nx * nx + ny * ny <= 1.0f) child[y * cw + x] = Rgba{227, 174, 176, 255};
+            float fx = (x - 90) / 38.0f;
+            float fy = (y - 110) / 46.0f;
+            if (fx * fx + fy * fy <= 1.0f) child[y * cw + x] = Rgba{244, 214, 198, 255};
+        }
+    }
+    std::vector<Rgba> captured(cw * ch, Rgba{0, 0, 0, 0});
+    composite_child_rgba(captured, cw, ch, child, cw, ch, 0, 0);
+    auto sampled = sample_hair_rgba(captured, cw, ch);
+    CHECK(!sampled.fallback);
+    CHECK(is_pinkish(sampled.hair));
+
+    // Direct 1x1 read cannot produce a portrait sample.
+    std::vector<Rgba> one(1, Rgba{227, 174, 176, 255});
+    auto tiny = sample_hair_rgba(one, 1, 1);
+    CHECK(tiny.fallback);
+
+    std::string dn = format_drawname_log("大梦", "大梦", false);
+    CHECK(dn.find("drawName speaker=\"大梦\"") != std::string::npos);
+    CHECK(dn.find("narration=false") != std::string::npos);
+    std::string pal = format_palette_log("大梦", "#20FF20", "#0B5A0B", "#7CFF7C", "override");
+    CHECK(pal.find("hair=#20FF20") != std::string::npos);
+    CHECK(pal.find("outline=#0B5A0B") != std::string::npos);
+    CHECK(pal.find("glow=#7CFF7C") != std::string::npos);
+    CHECK(pal.find("reason=override") != std::string::npos);
+}
+
+static void test_reload_detach_idempotency() {
+    PluginLifecycle life;
+    CHECK(life.begin_start());
+    CHECK(life.begin_start());  // second attach is idempotent
+    CHECK(life.note_subclass());
+    CHECK(life.note_subclass());  // never subclass twice
+    CHECK_EQ(life.subclass_count, 1);
+    CHECK(life.mark_ready());
+    CHECK(life.note_hooks_installed());
+    CHECK(life.note_hooks_installed());  // never install TJS hooks twice
+    CHECK_EQ(life.hook_install_count, 1);
+
+    for (int i = 0; i < 5; ++i) {
+        CHECK(life.can_reload());
+        CHECK(life.begin_reload());
+        CHECK(!life.begin_reload());  // refuse re-entrant reload
+        CHECK(!life.begin_unload());  // refuse detach while TJS is executing
+        CHECK(life.end_reload());
+    }
+    CHECK_EQ(life.reload_count, 5);
+    CHECK(life.is_ready());
+
+    CHECK(life.begin_unload());
+    CHECK(life.begin_unload());  // repeated --detach
+    CHECK(life.end_unload());
+    CHECK(life.end_unload());
+    CHECK_EQ(life.unload_count, 1);
+    CHECK(!life.can_reload());
+    CHECK(life.begin_unload());  // detach when already stopped
+    CHECK(life.end_unload());
+
+    PluginLifecycle idle;
+    CHECK(idle.begin_unload());
+    CHECK(idle.end_unload());
+    CHECK(!idle.begin_reload());
+}
+
 int main() {
     test_outline_glow();
     test_sampler();
@@ -246,6 +326,8 @@ int main() {
     test_json_and_config();
     test_protocol();
     test_hex_roundtrip();
+    test_piledcopy_capture_and_logs();
+    test_reload_detach_idempotency();
     if (g_fails) {
         std::fprintf(stderr, "%d / %d checks failed\n", g_fails, g_runs);
         return 1;

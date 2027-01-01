@@ -4,6 +4,8 @@
 #include <tlhelp32.h>
 
 #include "../common/config.hpp"
+#include "../common/diag.hpp"
+#include "../common/lifecycle.hpp"
 #include "../common/protocol.hpp"
 #include "embed_tjs.h"
 
@@ -16,8 +18,11 @@
 #include <unordered_map>
 #include <vector>
 
-// Live-verified Kirikiri Z ABI: MSVC virtual QueryFunctionsByNarrowString is
-// reached as __cdecl with 'this' as the first stack argument.
+// Live-verified Kirikiri Z ABI, matching uploads/chromasub_probe.cpp:
+//   QueryFunctionsByNarrowString: __cdecl, 'this' as the first stack argument
+//   TJSAllocVariantString / TVPExecuteScript: __stdcall
+//   ttstr is passed as a pointer to { Ptr } and is not released by the caller
+//     (TVPExecuteScript takes const ttstr& and does not destroy the stack stub).
 typedef bool(__cdecl* fn_QueryNarrow)(void* self, const char** name, void** function, unsigned int count);
 
 struct ttstr_raw {
@@ -43,27 +48,54 @@ static volatile WNDPROC g_origWndProc = nullptr;
 static HINSTANCE g_hinst = nullptr;
 static volatile LONG g_started = 0;
 static volatile LONG g_ready = 0;
+static volatile LONG g_inTjs = 0;
+static volatile LONG g_unloading = 0;
 static UINT_PTR g_timer = 0;
 static FILETIME g_cfgWrite{};
+static HANDLE g_initThread = nullptr;
+static DWORD g_uiTid = 0;
+static CRITICAL_SECTION g_logCs;
+static volatile LONG g_logCsReady = 0;
+static chromasub::PluginLifecycle g_life;
+
+static void ensure_log_cs() {
+    if (InterlockedCompareExchange(&g_logCsReady, 1, 0) == 0) {
+        InitializeCriticalSection(&g_logCs);
+        InterlockedExchange(&g_logCsReady, 2);
+    } else {
+        while (g_logCsReady != 2) Sleep(0);
+    }
+}
 
 static void logf(const char* fmt, ...) {
-    chromasub::ensure_default_config(chromasub::config_path());
-    FILE* f = fopen(chromasub::log_path().c_str(), "a");
-    if (!f) return;
-    SYSTEMTIME st{};
-    GetLocalTime(&st);
-    fprintf(f, "%04d-%02d-%02d %02d:%02d:%02d ", st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond);
-    va_list ap;
-    va_start(ap, fmt);
-    vfprintf(f, fmt, ap);
-    va_end(ap);
-    fprintf(f, "\n");
-    fclose(f);
+    try {
+        ensure_log_cs();
+        EnterCriticalSection(&g_logCs);
+        chromasub::ensure_default_config(chromasub::config_path());
+        FILE* f = fopen(chromasub::log_path().c_str(), "a");
+        if (f) {
+            SYSTEMTIME st{};
+            GetLocalTime(&st);
+            fprintf(f, "%04d-%02d-%02d %02d:%02d:%02d ", st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute,
+                    st.wSecond);
+            va_list ap;
+            va_start(ap, fmt);
+            vfprintf(f, fmt, ap);
+            va_end(ap);
+            fprintf(f, "\n");
+            fclose(f);
+        }
+        LeaveCriticalSection(&g_logCs);
+    } catch (...) {
+    }
 }
 
 static bool call_query_narrow(void* exporter, const char** names, void** funcs, unsigned int count) {
+    if (!exporter || !names || !funcs || count == 0) return false;
     void** vt = *(void***)exporter;
+    if (!vt) return false;
     fn_QueryNarrow fn = (fn_QueryNarrow)vt[1];
+    if (!fn) return false;
     return fn(exporter, names, funcs, count);
 }
 
@@ -199,30 +231,77 @@ static std::wstring utf8_to_wide(const std::string& utf8) {
     return w;
 }
 
+static std::string tjs_escape_path(const std::string& s) {
+    std::string out;
+    for (unsigned char c : s) {
+        if (c == '\\' || c == '"') {
+            out.push_back('\\');
+            out.push_back(static_cast<char>(c));
+        } else {
+            out.push_back(static_cast<char>(c));
+        }
+    }
+    return out;
+}
+
+static bool on_ui_thread() {
+    if (!g_hwnd) return false;
+    DWORD ui = GetWindowThreadProcessId(g_hwnd, nullptr);
+    return GetCurrentThreadId() == ui;
+}
+
 static bool exec_tjs_utf8(const std::string& utf8) {
     if (!pTVPExecuteScript || !pTJSAllocVariantString) {
         logf("exec_tjs: missing API");
         return false;
     }
-    std::wstring wcode = utf8_to_wide(utf8);
-    ttstr_raw s;
-    s.Ptr = pTJSAllocVariantString(wcode.c_str());
-    logf("TVPExecuteScript %d wchars on thread %lu", (int)wcode.size(), GetCurrentThreadId());
-    pTVPExecuteScript(&s, nullptr);
-    return true;
+    if (g_hwnd && !on_ui_thread()) {
+        logf("exec_tjs: refused off UI thread (tid=%lu ui=%lu)", GetCurrentThreadId(), g_uiTid);
+        return false;
+    }
+    if (InterlockedCompareExchange(&g_inTjs, 1, 0) != 0) {
+        logf("exec_tjs: skipped re-entrant TVPExecuteScript");
+        return false;
+    }
+    bool ok = false;
+    try {
+        std::wstring wcode = utf8_to_wide(utf8);
+        if (wcode.empty() && !utf8.empty()) {
+            logf("exec_tjs: UTF-8 conversion failed");
+        } else {
+            ttstr_raw s;
+            s.Ptr = pTJSAllocVariantString(wcode.c_str());
+            if (!s.Ptr) {
+                logf("exec_tjs: TJSAllocVariantString returned null");
+            } else {
+                logf("TVPExecuteScript %d wchars on thread %lu", (int)wcode.size(), GetCurrentThreadId());
+                // Same call shape as the zero-crash probe: stack ttstr_raw, null result, no Release.
+                pTVPExecuteScript(&s, nullptr);
+                ok = true;
+            }
+        }
+    } catch (...) {
+        logf("exec_tjs: C++ exception swallowed");
+        ok = false;
+    }
+    InterlockedExchange(&g_inTjs, 0);
+    return ok;
 }
 
 static FILETIME config_mtime() {
     FILETIME ft{};
-    WIN32_FILE_ATTRIBUTE_DATA fad{};
-    std::wstring w = utf8_to_wide(chromasub::config_path());
-    if (GetFileAttributesExW(w.c_str(), GetFileExInfoStandard, &fad)) {
-        ft = fad.ftLastWriteTime;
+    try {
+        WIN32_FILE_ATTRIBUTE_DATA fad{};
+        std::wstring w = utf8_to_wide(chromasub::config_path());
+        if (GetFileAttributesExW(w.c_str(), GetFileExInfoStandard, &fad)) {
+            ft = fad.ftLastWriteTime;
+        }
+    } catch (...) {
     }
     return ft;
 }
 
-static std::string build_boot_script(bool reload_only) {
+static std::string build_boot_script() {
     chromasub::ensure_default_config(chromasub::config_path());
     chromasub::Config cfg;
     std::string err;
@@ -230,79 +309,154 @@ static std::string build_boot_script(bool reload_only) {
         cfg = chromasub::default_config();
     }
     g_cfgWrite = config_mtime();
+    std::string logp = chromasub::log_path();
+    std::string storage = chromasub::win_path_to_storage(logp);
     std::string tjs;
     tjs += "global.__ChromaSubBoot = ";
     tjs += chromasub::config_to_tjs_literal(cfg);
     tjs += ";\n";
-    if (reload_only) {
-        tjs += "try { if (typeof global.ChromaSub != \"undefined\" && ChromaSub !== void) ChromaSub.reload(global.__ChromaSubBoot); } catch (e) {}\n";
-    } else {
-        tjs += kChromasubRuntimeTjs;
-    }
+    tjs += "global.__ChromaSubLogPath = \"";
+    tjs += tjs_escape_path(logp);
+    tjs += "\";\n";
+    tjs += "global.__ChromaSubLogStorage = \"";
+    tjs += tjs_escape_path(storage);
+    tjs += "\";\n";
+    // Always send the runtime. The TJS first-install guard reloads in place and
+    // never installs drawName / processCh / drawText hooks a second time.
+    tjs += kChromasubRuntimeTjs;
     return tjs;
 }
 
+static bool subclass_window(HWND hwnd);
+static LRESULT CALLBACK SubclassProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp);
+
 static void ui_init() {
-    exec_tjs_utf8(build_boot_script(false));
+    try {
+        if (g_unloading) return;
+        if (g_life.phase == chromasub::PluginPhase::Idle || g_life.phase == chromasub::PluginPhase::Stopped) {
+            g_life.begin_start();
+        }
+        exec_tjs_utf8(build_boot_script());
+        g_life.note_hooks_installed();
+        if (g_life.phase == chromasub::PluginPhase::Starting) g_life.mark_ready();
+        InterlockedExchange(&g_ready, 1);
+        logf("UI init complete phase=%s", chromasub::phase_name(g_life.phase));
+    } catch (...) {
+        logf("ui_init: C++ exception swallowed");
+    }
 }
 
 static void ui_reload() {
-    exec_tjs_utf8(build_boot_script(true));
+    try {
+        if (g_unloading) {
+            logf("reload ignored: unloading");
+            return;
+        }
+        if (g_hwnd && !g_life.wndproc_owned) {
+            subclass_window(g_hwnd);
+        }
+        if (g_life.phase == chromasub::PluginPhase::Starting) {
+            g_life.mark_ready();
+        }
+        if (!g_life.begin_reload()) {
+            logf("reload ignored: phase=%s", chromasub::phase_name(g_life.phase));
+            return;
+        }
+        exec_tjs_utf8(build_boot_script());
+        g_life.note_hooks_installed();
+        if (g_life.phase == chromasub::PluginPhase::Executing) g_life.end_reload();
+        else if (g_life.phase == chromasub::PluginPhase::Starting) g_life.mark_ready();
+        InterlockedExchange(&g_ready, 1);
+        logf("UI reload complete count=%d", g_life.reload_count);
+    } catch (...) {
+        logf("ui_reload: C++ exception swallowed");
+        if (g_life.phase == chromasub::PluginPhase::Executing) g_life.end_reload();
+    }
 }
 
-static void ui_unload() {
-    exec_tjs_utf8(
-        "try { if (typeof global.ChromaSub != \"undefined\" && ChromaSub !== void) ChromaSub.shutdown(); } catch (e) {}\n");
+static void restore_wndproc() {
     if (g_hwnd && g_timer) {
         KillTimer(g_hwnd, g_timer);
         g_timer = 0;
     }
     if (g_hwnd && g_origWndProc) {
-        SetWindowLongPtrW(g_hwnd, GWLP_WNDPROC, (LONG_PTR)g_origWndProc);
+        WNDPROC cur = (WNDPROC)GetWindowLongPtrW(g_hwnd, GWLP_WNDPROC);
+        if (cur == SubclassProc) {
+            SetWindowLongPtrW(g_hwnd, GWLP_WNDPROC, (LONG_PTR)g_origWndProc);
+            logf("Restored original WNDPROC");
+        }
         g_origWndProc = nullptr;
-        logf("Restored original WNDPROC");
     }
-    InterlockedExchange(&g_ready, 0);
+    g_life.wndproc_owned = false;
+}
+
+static void ui_unload() {
+    try {
+        InterlockedExchange(&g_unloading, 1);
+        g_life.begin_unload();
+        if (g_life.hooks_installed || g_ready) {
+            exec_tjs_utf8(
+                "try { if (typeof global.ChromaSub != \"undefined\" && ChromaSub !== void) ChromaSub.shutdown(); } catch "
+                "(e) {}\n");
+        }
+        restore_wndproc();
+        InterlockedExchange(&g_ready, 0);
+        g_life.end_unload();
+        logf("UI unload complete");
+    } catch (...) {
+        restore_wndproc();
+        InterlockedExchange(&g_ready, 0);
+        logf("ui_unload: C++ exception swallowed");
+    }
 }
 
 static LRESULT CALLBACK SubclassProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
-    if (msg == WM_CHROMASUB_PING) {
-        return (LRESULT)CHROMASUB_PING_MAGIC;
-    }
-    if (msg == WM_CHROMASUB_INIT) {
-        ui_init();
-        return 1;
-    }
-    if (msg == WM_CHROMASUB_RELOAD) {
-        ui_reload();
-        return 1;
-    }
-    if (msg == WM_CHROMASUB_UNLOAD) {
-        ui_unload();
-        return 1;
-    }
-    if (msg == WM_TIMER && wp == 0x4353) {
-        FILETIME now = config_mtime();
-        if (CompareFileTime(&now, &g_cfgWrite) != 0) {
-            logf("config.json changed; hot reload");
-            ui_reload();
+    try {
+        if (msg == WM_CHROMASUB_PING) {
+            return g_ready ? (LRESULT)CHROMASUB_PING_MAGIC : 0;
         }
-        return 0;
+        if (msg == WM_CHROMASUB_INIT) {
+            ui_init();
+            return 1;
+        }
+        if (msg == WM_CHROMASUB_RELOAD) {
+            ui_reload();
+            return 1;
+        }
+        if (msg == WM_CHROMASUB_UNLOAD) {
+            ui_unload();
+            return 1;
+        }
+        if (msg == WM_TIMER && wp == 0x4353) {
+            if (!g_unloading && !g_inTjs) {
+                FILETIME now = config_mtime();
+                if (CompareFileTime(&now, &g_cfgWrite) != 0) {
+                    logf("config.json changed; hot reload");
+                    ui_reload();
+                }
+            }
+            return 0;
+        }
+    } catch (...) {
+        // Never let a C++ exception cross the WndProc / MSVC boundary.
     }
     WNDPROC orig = g_origWndProc;
-    if (orig) return CallWindowProcW(orig, hwnd, msg, wp, lp);
+    if (orig && orig != SubclassProc) return CallWindowProcW(orig, hwnd, msg, wp, lp);
     return DefWindowProcW(hwnd, msg, wp, lp);
 }
 
 static BOOL CALLBACK EnumWinCb(HWND hwnd, LPARAM lp) {
-    DWORD pid = 0;
-    GetWindowThreadProcessId(hwnd, &pid);
-    if (pid != GetCurrentProcessId()) return TRUE;
-    wchar_t cls[128] = {};
-    GetClassNameW(hwnd, cls, 127);
-    if (wcscmp(cls, CHROMASUB_WNDCLASS) == 0) {
-        *(HWND*)lp = hwnd;
-        return FALSE;
+    try {
+        DWORD pid = 0;
+        GetWindowThreadProcessId(hwnd, &pid);
+        if (pid != GetCurrentProcessId()) return TRUE;
+        wchar_t cls[128] = {};
+        GetClassNameW(hwnd, cls, 127);
+        if (wcscmp(cls, CHROMASUB_WNDCLASS) == 0) {
+            *(HWND*)lp = hwnd;
+            return FALSE;
+        }
+    } catch (...) {
     }
     return TRUE;
 }
@@ -317,64 +471,141 @@ static HWND find_main_window() {
 }
 
 static bool subclass_window(HWND hwnd) {
+    if (!hwnd) return false;
+    WNDPROC cur = (WNDPROC)GetWindowLongPtrW(hwnd, GWLP_WNDPROC);
+    if (cur == SubclassProc && g_origWndProc) {
+        g_hwnd = hwnd;
+        g_uiTid = GetWindowThreadProcessId(hwnd, nullptr);
+        g_life.note_subclass();
+        logf("Subclass skipped: already owned HWND=%p orig=%p", hwnd, (void*)g_origWndProc);
+        if (!g_timer) g_timer = SetTimer(hwnd, 0x4353, 1000, nullptr);
+        InterlockedExchange(&g_ready, 1);
+        return true;
+    }
     g_hwnd = hwnd;
-    WNDPROC prev = (WNDPROC)GetWindowLongPtrW(hwnd, GWLP_WNDPROC);
+    g_uiTid = GetWindowThreadProcessId(hwnd, nullptr);
+    WNDPROC prev = cur;
+    if (!prev || prev == SubclassProc) {
+        logf("ERROR: cannot subclass, unexpected WNDPROC=%p", (void*)prev);
+        return false;
+    }
     g_origWndProc = prev;
     MemoryBarrier();
     WNDPROC actual = (WNDPROC)SetWindowLongPtrW(hwnd, GWLP_WNDPROC, (LONG_PTR)SubclassProc);
     if (actual && actual != SubclassProc) g_origWndProc = actual;
-    logf("Subclassed HWND=%p orig=%p", hwnd, (void*)g_origWndProc);
-    g_timer = SetTimer(hwnd, 0x4353, 1000, nullptr);
+    if (!g_life.note_subclass()) {
+        logf("ERROR: duplicate subclass attempt blocked");
+    }
+    logf("Subclassed HWND=%p orig=%p uiTid=%lu", hwnd, (void*)g_origWndProc, g_uiTid);
+    if (!g_timer) g_timer = SetTimer(hwnd, 0x4353, 1000, nullptr);
     InterlockedExchange(&g_ready, 1);
     return g_origWndProc != nullptr;
 }
 
 static DWORD WINAPI InitThread(LPVOID) {
-    logf("=== chromasub_krkr.dll loaded PID=%lu ===", GetCurrentProcessId());
-    if (!resolve_apis()) return 1;
-    HWND hwnd = find_main_window();
-    if (!hwnd) {
-        logf("ERROR: TVPMainWindow not found");
+    try {
+        logf("=== chromasub_krkr.dll loaded PID=%lu ===", GetCurrentProcessId());
+        g_life.begin_start();
+        if (!resolve_apis()) return 1;
+        HWND hwnd = find_main_window();
+        if (!hwnd) {
+            logf("ERROR: TVPMainWindow not found");
+            return 1;
+        }
+        if (!subclass_window(hwnd)) return 1;
+        PostMessageW(hwnd, WM_CHROMASUB_INIT, 0, 0);
+        return 0;
+    } catch (...) {
+        logf("InitThread: C++ exception swallowed");
         return 1;
     }
-    subclass_window(hwnd);
-    PostMessageW(hwnd, WM_CHROMASUB_INIT, 0, 0);
-    return 0;
 }
 
 static void start_once() {
-    if (InterlockedCompareExchange(&g_started, 1, 0) != 0) return;
+    if (InterlockedCompareExchange(&g_started, 1, 0) != 0) {
+        // Already started: if the window was unsubclassed by a previous unload
+        // without FreeLibrary, restore subclassing on the UI thread via INIT.
+        try {
+            InterlockedExchange(&g_unloading, 0);
+            if (g_hwnd) {
+                WNDPROC cur = (WNDPROC)GetWindowLongPtrW(g_hwnd, GWLP_WNDPROC);
+                if (cur != SubclassProc) {
+                    g_life.begin_start();
+                    subclass_window(g_hwnd);
+                    PostMessageW(g_hwnd, WM_CHROMASUB_INIT, 0, 0);
+                }
+            }
+        } catch (...) {
+        }
+        return;
+    }
+    InterlockedExchange(&g_unloading, 0);
     HANDLE h = CreateThread(nullptr, 0, InitThread, nullptr, 0, nullptr);
-    if (h) CloseHandle(h);
+    if (h) {
+        g_initThread = h;  // native Win32 thread; never joinable C++ thread objects
+    }
 }
 
 extern "C" __declspec(dllexport) HRESULT __stdcall V2Link(void* exporter) {
-    if (exporter && !g_exporter) g_exporter = exporter;
-    start_once();
-    return S_OK;
+    try {
+        if (exporter && !g_exporter) g_exporter = exporter;
+        start_once();
+        return S_OK;
+    } catch (...) {
+        return S_OK;
+    }
 }
 
 extern "C" __declspec(dllexport) HRESULT __stdcall V2Unlink() {
-    if (g_hwnd) {
-        SendMessageW(g_hwnd, WM_CHROMASUB_UNLOAD, 0, 0);
+    try {
+        if (g_hwnd) {
+            SendMessageW(g_hwnd, WM_CHROMASUB_UNLOAD, 0, 0);
+        }
+        return S_OK;
+    } catch (...) {
+        return S_OK;
     }
-    return S_OK;
 }
 
 extern "C" __declspec(dllexport) int __stdcall ChromaSub_Ping() {
-    return g_ready ? (int)CHROMASUB_PING_MAGIC : 0;
+    try {
+        return g_ready ? (int)CHROMASUB_PING_MAGIC : 0;
+    } catch (...) {
+        return 0;
+    }
+}
+
+extern "C" __declspec(dllexport) int __stdcall ChromaSub_Start() {
+    try {
+        start_once();
+        return g_ready ? (int)CHROMASUB_PING_MAGIC : 1;
+    } catch (...) {
+        return 0;
+    }
 }
 
 BOOL WINAPI DllMain(HINSTANCE hinst, DWORD reason, LPVOID) {
-    if (reason == DLL_PROCESS_ATTACH) {
-        g_hinst = hinst;
-        DisableThreadLibraryCalls(hinst);
-        start_once();
-    } else if (reason == DLL_PROCESS_DETACH) {
-        if (g_hwnd && g_origWndProc) {
-            SetWindowLongPtrW(g_hwnd, GWLP_WNDPROC, (LONG_PTR)g_origWndProc);
-            g_origWndProc = nullptr;
+    try {
+        if (reason == DLL_PROCESS_ATTACH) {
+            g_hinst = hinst;
+            DisableThreadLibraryCalls(hinst);
+            start_once();
+        } else if (reason == DLL_PROCESS_DETACH) {
+            // Restore WNDPROC only if the UI thread did not already do so.
+            // Never throw, never join threads, never run TJS from DllMain.
+            if (g_hwnd && g_origWndProc) {
+                WNDPROC cur = (WNDPROC)GetWindowLongPtrW(g_hwnd, GWLP_WNDPROC);
+                if (cur == SubclassProc) {
+                    SetWindowLongPtrW(g_hwnd, GWLP_WNDPROC, (LONG_PTR)g_origWndProc);
+                }
+                g_origWndProc = nullptr;
+            }
+            if (g_initThread) {
+                CloseHandle(g_initThread);
+                g_initThread = nullptr;
+            }
         }
+    } catch (...) {
     }
     return TRUE;
 }
