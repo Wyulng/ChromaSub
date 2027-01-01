@@ -17,11 +17,16 @@ from PySide6.QtWidgets import QWidget
 from chromasub.color.convert import hex_to_rgb
 from chromasub.color.palette import fallback_palette
 from chromasub.models import CharacterPalette, OverlayStyle, SubtitleCue
-from chromasub.ui.fonts import dialogue_font, narration_font
+from chromasub.ui.fonts import dialogue_font, narration_font, scaled_overlay_fonts
 from chromasub.win32.windows import get_client_rect_qt, is_window_alive, make_click_through
 
 # Extra inset so stroked / glowing glyphs never kiss the client edge.
 STROKE_INSET = 12
+# Game dialogue starts to the right of the bottom-left speaker bust.
+AVATAR_LEFT_INSET_RATIO = 0.19
+GRADIENT_MASK_RGB = (0x10, 0x1C, 0x3E)
+GRADIENT_TOP_OPACITY = 0.0
+GRADIENT_BOTTOM_OPACITY = 0.85
 
 
 def _qcolor(value: str, alpha: int = 255) -> QColor:
@@ -29,18 +34,44 @@ def _qcolor(value: str, alpha: int = 255) -> QColor:
     return QColor(r, g, b, alpha)
 
 
-def subtitle_layout_box(width: int, height: int) -> tuple[int, int, int]:
-    """Return (margin_x, max_text_width, bottom_pad) that stay inside the client.
+def subtitle_layout_box(
+    width: int,
+    height: int,
+    avoid_left_avatar: bool = True,
+) -> tuple[int, int, int]:
+    """Return (left_inset, max_text_width, bottom_pad) that stay inside the client.
 
-    Margins scale with the overlay size so 100% / 125% / 150% / 200% DPI all
-    keep wrapped lines clear of the left, right, and bottom edges.
+    By default the left inset is ~19% of client width so the speaker badge and
+    bilingual lines sit in the game dialogue area and leave the bottom-left
+    bust uncovered. Flush-left mode keeps the older edge margin.
     """
     width = max(1, int(width))
     height = max(1, int(height))
-    margin_x = max(36, int(width * 0.045)) + STROKE_INSET
-    max_width = max(48, width - margin_x * 2)
+    right_margin = max(36, int(width * 0.045)) + STROKE_INSET
+    if avoid_left_avatar:
+        left_inset = max(right_margin, int(round(width * AVATAR_LEFT_INSET_RATIO)))
+    else:
+        left_inset = right_margin
+    max_width = max(48, width - left_inset - right_margin)
     bottom_pad = max(32, int(height * 0.06)) + STROKE_INSET
-    return margin_x, max_width, bottom_pad
+    return left_inset, max_width, bottom_pad
+
+
+def gradient_mask_box(
+    width: int,
+    height: int,
+    avoid_left_avatar: bool = True,
+) -> tuple[int, int, int, int]:
+    """Return (x, y, w, h) of the deep-blue gradient fill.
+
+    When avatar avoidance is on, the mask starts at the left inset so it does
+    not cover the bottom-left bust.
+    """
+    width = max(1, int(width))
+    height = max(1, int(height))
+    left_inset, _, _ = subtitle_layout_box(width, height, avoid_left_avatar)
+    start_x = left_inset if avoid_left_avatar else 0
+    return start_x, 0, max(1, width - start_x), height
 
 
 class OverlayWindow(QWidget):
@@ -142,27 +173,38 @@ class OverlayWindow(QWidget):
         painter.end()
 
     def _paint_gradient_mask(self, painter: QPainter, rect: QRect) -> None:
-        # #101C3E, 0% at top -> ~56% at bottom. No blur, no hard black box.
+        # #101C3E, 0% at top -> ~85% at bottom. No blur, no hard black box.
+        start_x, start_y, mask_w, mask_h = gradient_mask_box(
+            rect.width(),
+            rect.height(),
+            self.style.avoid_left_avatar,
+        )
+        red, green, blue = GRADIENT_MASK_RGB
         gradient = QLinearGradient(0, 0, 0, rect.height())
-        top = QColor(0x10, 0x1C, 0x3E, 0)
-        bottom = QColor(0x10, 0x1C, 0x3E, int(round(0.56 * 255)))
+        top = QColor(red, green, blue, int(round(GRADIENT_TOP_OPACITY * 255)))
+        bottom = QColor(red, green, blue, int(round(GRADIENT_BOTTOM_OPACITY * 255)))
         gradient.setColorAt(0.0, top)
-        gradient.setColorAt(0.42, QColor(0x10, 0x1C, 0x3E, int(round(0.18 * 255))))
+        gradient.setColorAt(0.42, QColor(red, green, blue, int(round(0.28 * 255))))
         gradient.setColorAt(1.0, bottom)
-        painter.fillRect(rect, gradient)
+        painter.fillRect(QRect(start_x, start_y, mask_w, mask_h), gradient)
 
     def _paint_style_a(self, painter: QPainter, rect: QRect) -> None:
-        margin_x, max_width, bottom_pad = subtitle_layout_box(rect.width(), rect.height())
+        margin_x, max_width, bottom_pad = subtitle_layout_box(
+            rect.width(),
+            rect.height(),
+            self.style.avoid_left_avatar,
+        )
         narration = self.cue.narration
         palette = fallback_palette("narration") if narration else self.palette
 
-        speaker_font = dialogue_font(self.style.speaker_px, bold=True)
+        speaker_px, jp_px, cn_px = scaled_overlay_fonts(self.style, rect.height())
+        speaker_font = dialogue_font(speaker_px, bold=True)
         if narration and self.style.narration_serif:
-            jp_font = narration_font(self.style.jp_px, bold=False)
-            cn_font = narration_font(self.style.cn_px, bold=True)
+            jp_font = narration_font(jp_px, bold=False)
+            cn_font = narration_font(cn_px, bold=True)
         else:
-            jp_font = dialogue_font(self.style.jp_px, bold=False)
-            cn_font = dialogue_font(self.style.cn_px, bold=True)
+            jp_font = dialogue_font(jp_px, bold=False)
+            cn_font = dialogue_font(cn_px, bold=True)
 
         jp_lines = self._wrap(self.cue.jp, jp_font, max_width) if self.cue.jp else []
         cn_lines = self._wrap(self.cue.cn, cn_font, max_width) if self.cue.cn else []

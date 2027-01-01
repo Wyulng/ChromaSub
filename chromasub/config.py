@@ -46,13 +46,14 @@ def load_config(path: Path | None = None) -> AppConfig:
     cfg.game_slug = str(data.get("game_slug") or "default")
     cfg.demo_mode = bool(data.get("demo_mode") or False)
     cfg.style = OverlayStyle(
-        speaker_px=int(style_data.get("speaker_px") or 26),
-        jp_px=int(style_data.get("jp_px") or 20),
-        cn_px=int(style_data.get("cn_px") or 30),
+        speaker_px=int(style_data.get("speaker_px") or 18),
+        jp_px=int(style_data.get("jp_px") or 14),
+        cn_px=int(style_data.get("cn_px") or 20),
         y_offset=int(style_data.get("y_offset") or 0),
         jp_first=bool(style_data.get("jp_first", True)),
         mask_mode=str(style_data.get("mask_mode") or "transparent"),
         narration_serif=bool(style_data.get("narration_serif", True)),
+        avoid_left_avatar=bool(style_data.get("avoid_left_avatar", True)),
     )
     return cfg
 
@@ -77,6 +78,7 @@ def save_config(cfg: AppConfig, path: Path | None = None) -> None:
             "jp_first": cfg.style.jp_first,
             "mask_mode": cfg.style.mask_mode,
             "narration_serif": cfg.style.narration_serif,
+            "avoid_left_avatar": cfg.style.avoid_left_avatar,
         },
     }
     cfg_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")

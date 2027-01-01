@@ -10,8 +10,8 @@ from chromasub.adapters.textractor import (
     text_quality_score,
     thread_quality_score,
 )
-from chromasub.models import SubtitleCue
-from chromasub.text.pipeline import build_cue, merge_display_cue
+from chromasub.text.cleaner import is_win32_menu_bar_text
+from chromasub.text.pipeline import apply_incoming_cue, build_cue, merge_display_cue
 
 
 def _line(thread: str, text: str) -> str:
@@ -110,16 +110,22 @@ def test_manual_lock_and_unlock():
 
 
 def test_speaker_only_does_not_overwrite_dialogue():
-    current = build_cue("【惠凪】「あ、いえ。全然。」", "")
+    current = build_cue("【雪鹰】「料理か…。」", "")
     incoming = build_cue("惠凪", "")
+    update = apply_incoming_cue(current, incoming, origin="惠凪")
+    assert update.changed is False
+    assert update.cue.speaker == "雪鹰"
+    assert update.cue.jp == current.jp
+    assert update.pending_speaker == "惠凪"
+
     merged = merge_display_cue(current, incoming, origin="惠凪")
-    assert merged.speaker == "惠凪"
-    assert "あ、いえ" in merged.jp
+    assert merged.speaker == "雪鹰"
+    assert "料理か" in merged.jp
     assert merged.has_dialogue
 
     tagged = merge_display_cue(current, build_cue("【惠凪】", ""), origin="【惠凪】")
     assert tagged.jp == current.jp
-    assert tagged.speaker == "惠凪"
+    assert tagged.speaker == "雪鹰"
 
     adapter = TextractorAdapter(cli_path="", on_origin=lambda _text: None)
     adapter.handle_cli_line(_line(DIALOGUE_THREAD, "【惠凪】「あ、いえ。全然。」"))

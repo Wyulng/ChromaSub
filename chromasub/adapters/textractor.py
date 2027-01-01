@@ -9,7 +9,7 @@ from dataclasses import dataclass, field
 from typing import Optional
 
 from chromasub.adapters.base import TextAdapter
-from chromasub.text.cleaner import is_speaker_only_text
+from chromasub.text.cleaner import is_speaker_only_text, is_win32_menu_bar_text
 from chromasub.text.splitter import has_cjk, has_kana
 
 _LINE_RE = re.compile(r"^\[(.*?)\]\s?(.*)$", re.S)
@@ -129,8 +129,10 @@ def consecutive_repeat_ratio(text: str) -> float:
 
 def is_high_repetition(text: str) -> bool:
     compact = re.sub(r"\s+", "", text or "")
-    if len(compact) < 6:
+    if len(compact) < 4:
         return False
+    if len(set(compact)) == 1:
+        return True
     if consecutive_repeat_ratio(compact) >= 0.45:
         return True
     unique_ratio = len(set(compact)) / len(compact)
@@ -144,6 +146,8 @@ def is_garbled_text(text: str) -> bool:
     if _REPLACEMENT_RE.search(raw):
         return True
     if is_high_repetition(raw):
+        return True
+    if is_win32_menu_bar_text(raw):
         return True
     printable = [ch for ch in raw if not ch.isspace()]
     if not printable:
@@ -230,7 +234,7 @@ class ThreadSelector:
         hook = parsed.get("hook") or ""
         if not body or not thread_id:
             return None
-        if is_garbled_text(body) or is_high_repetition(body):
+        if is_garbled_text(body) or is_high_repetition(body) or is_win32_menu_bar_text(body):
             self._touch(thread_id, hook, body, score=-100.0)
             return None
 

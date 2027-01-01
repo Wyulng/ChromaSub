@@ -15,7 +15,9 @@ from chromasub.color.sampler import sample_hair_color
 from chromasub.config import load_config, palettes_dir, save_config
 from chromasub.demo import DEMO_CUES, make_demo_frame
 from chromasub.models import AppConfig, CharacterPalette, SubtitleCue
-from chromasub.text.pipeline import build_cue, merge_display_cue
+from chromasub.adapters.textractor import is_high_repetition
+from chromasub.text.cleaner import is_win32_menu_bar_text
+from chromasub.text.pipeline import apply_incoming_cue, build_cue
 from chromasub.ui.overlay import OverlayWindow
 from chromasub.ui.tray import StyleDialog, TrayController
 from chromasub.win32.capture import capture_client
@@ -74,6 +76,8 @@ class ChromaSubApp:
         self._thread_menu_sig = ""
         self.pending_origin = ""
         self.pending_trans = ""
+        self.pending_speaker: Optional[str] = None
+        self.pending_speaker_key: Optional[str] = None
         self.current_cue = SubtitleCue(None, None, "", "", True)
         self.current_palette = fallback_palette("default")
         self._pair_timer = QTimer()
@@ -99,6 +103,7 @@ class ChromaSubApp:
                 on_toggle_mask=self.toggle_mask,
                 on_style=self.edit_style,
                 on_toggle_order=self.toggle_order,
+                on_toggle_avatar=self.toggle_avatar_inset,
                 on_override_color=self.override_color,
                 on_resample=self.resample_current,
                 on_demo=self.set_demo,
@@ -156,6 +161,13 @@ class ChromaSubApp:
 
     def toggle_order(self) -> None:
         self.cfg.style.jp_first = not self.cfg.style.jp_first
+        self.overlay.set_style(self.cfg.style)
+        save_config(self.cfg)
+        if self.tray:
+            self.tray.rebuild()
+
+    def toggle_avatar_inset(self) -> None:
+        self.cfg.style.avoid_left_avatar = not self.cfg.style.avoid_left_avatar
         self.overlay.set_style(self.cfg.style)
         save_config(self.cfg)
         if self.tray:
@@ -318,8 +330,22 @@ class ChromaSubApp:
         self._display_texts(self.pending_origin, self.pending_trans)
 
     def _display_texts(self, origin: str, trans: str) -> None:
+        probe = origin or trans
+        if probe and (is_win32_menu_bar_text(probe) or is_high_repetition(probe)):
+            return
         incoming = build_cue(origin, trans)
-        cue = merge_display_cue(self.current_cue, incoming, origin=origin)
+        update = apply_incoming_cue(
+            self.current_cue,
+            incoming,
+            origin=origin,
+            pending_speaker=self.pending_speaker,
+            pending_speaker_key=self.pending_speaker_key,
+        )
+        self.pending_speaker = update.pending_speaker
+        self.pending_speaker_key = update.pending_speaker_key
+        if not update.changed:
+            return
+        cue = update.cue
         if not cue.has_text:
             return
         palette = self._resolve_palette(cue)
