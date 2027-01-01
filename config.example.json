@@ -1,0 +1,12 @@
+{
+  "enabled": true,
+  "outlineStrength": 1.0,
+  "glowStrength": 0.35,
+  "fontSize": 0,
+  "mainLangFontScale": 1.12,
+  "subLangFontScale": 1.18,
+  "speakerFontScale": 1.16,
+  "colorOverrides": {
+    "惠凪": "#E3AEB0"
+  }
+}
