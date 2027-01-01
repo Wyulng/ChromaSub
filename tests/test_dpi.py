@@ -77,9 +77,12 @@ def test_subtitle_margins_leave_room_at_common_logical_sizes():
         (640, 360),  # 200%
     )
     for width, height in sizes:
-        margin_x, max_width, bottom_pad = subtitle_layout_box(width, height)
-        assert margin_x >= 36
+        left_inset, max_width, bottom_pad = subtitle_layout_box(width, height)
+        flush_left, flush_width, _ = subtitle_layout_box(width, height, avoid_left_avatar=False)
+        assert left_inset >= int(round(width * 0.19)) - 1
+        assert flush_left >= 36
+        assert flush_left < left_inset
         assert bottom_pad >= 32
-        assert max_width <= width - margin_x * 2
-        assert margin_x + max_width + margin_x <= width
+        assert left_inset + max_width < width
+        assert flush_left + flush_width < width
         assert bottom_pad < height

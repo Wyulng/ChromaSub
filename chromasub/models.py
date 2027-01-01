@@ -81,13 +81,14 @@ class SampleResult:
 
 @dataclass
 class OverlayStyle:
-    speaker_px: int = 26
-    jp_px: int = 20
-    cn_px: int = 30
+    speaker_px: int = 18
+    jp_px: int = 14
+    cn_px: int = 20
     y_offset: int = 0
     jp_first: bool = True
     mask_mode: str = "transparent"  # transparent | gradient
     narration_serif: bool = True
+    avoid_left_avatar: bool = True
 
 
 @dataclass

@@ -83,6 +83,7 @@ _NAME_LINE_RE = re.compile(r"^[\u4e00-\u9fff\u3040-\u30ffA-Za-z0-9·・\s]{1,12}
 _CTRL_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f]")
 _SPACE_RE = re.compile(r"[ \t\u3000]+")
 _MULTI_NL_RE = re.compile(r"\n{3,}")
+_MENU_ACCEL_RE = re.compile(r"\(&[A-Za-z]\)")
 
 
 def normalize_speaker_key(name: str) -> str:
@@ -283,6 +284,11 @@ def clean_text(text: str) -> str:
 
 def looks_like_speaker_name(line: str) -> bool:
     return _looks_like_name_line(line)
+
+
+def is_win32_menu_bar_text(text: str) -> bool:
+    """True for Win32 menu-bar captions such as 文件(&F)显示(&S)..."""
+    return len(_MENU_ACCEL_RE.findall(text or "")) >= 2
 
 
 def is_speaker_only_text(text: str) -> bool:

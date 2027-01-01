@@ -60,10 +60,12 @@ def cg_only_frame() -> Image.Image:
 def live_frame_path() -> Path | None:
     candidates = [
         Path("/workspace/limelight_live_frame.png"),
-        Path("/home/ubuntu/.cursor/projects/workspace/uploads/limelight_live_frame_553f.png"),
         Path("/tmp/chromasub_probe/live.png"),
     ]
     for path in candidates:
-        if path.exists():
-            return path
+        try:
+            if path.exists():
+                return path
+        except OSError:
+            continue
     return None

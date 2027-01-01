@@ -83,6 +83,7 @@ class TrayController:
         on_quit: Callable[[], None],
         on_pick_textractor: Callable[[], None],
         on_luna_port: Callable[[], None],
+        on_toggle_avatar: Optional[Callable[[], None]] = None,
         on_textractor_lock: Optional[Callable[[str], None]] = None,
         on_textractor_unlock: Optional[Callable[[], None]] = None,
         get_textractor_threads: Optional[Callable[[], list]] = None,
@@ -93,6 +94,7 @@ class TrayController:
         self.on_toggle_mask = on_toggle_mask
         self.on_style = on_style
         self.on_toggle_order = on_toggle_order
+        self.on_toggle_avatar = on_toggle_avatar
         self.on_override_color = on_override_color
         self.on_resample = on_resample
         self.on_demo = on_demo
@@ -199,6 +201,13 @@ class TrayController:
         order_action = QAction(order_label + "（点击切换）", self.menu)
         order_action.triggered.connect(self.on_toggle_order)
         self.menu.addAction(order_action)
+
+        avatar_label = "贴左" if self.cfg.style.avoid_left_avatar else "避让左下头像"
+        avatar_action = QAction(avatar_label, self.menu)
+        avatar_action.setEnabled(self.on_toggle_avatar is not None)
+        if self.on_toggle_avatar:
+            avatar_action.triggered.connect(self.on_toggle_avatar)
+        self.menu.addAction(avatar_action)
 
         style_action = QAction("字号与垂直位置…", self.menu)
         style_action.triggered.connect(self.on_style)
