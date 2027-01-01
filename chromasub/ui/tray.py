@@ -83,6 +83,9 @@ class TrayController:
         on_quit: Callable[[], None],
         on_pick_textractor: Callable[[], None],
         on_luna_port: Callable[[], None],
+        on_textractor_lock: Optional[Callable[[str], None]] = None,
+        on_textractor_unlock: Optional[Callable[[], None]] = None,
+        get_textractor_threads: Optional[Callable[[], list]] = None,
     ):
         self.cfg = cfg
         self.on_attach = on_attach
@@ -96,6 +99,9 @@ class TrayController:
         self.on_quit = on_quit
         self.on_pick_textractor = on_pick_textractor
         self.on_luna_port = on_luna_port
+        self.on_textractor_lock = on_textractor_lock
+        self.on_textractor_unlock = on_textractor_unlock
+        self.get_textractor_threads = get_textractor_threads
 
         self.tray = QSystemTrayIcon(make_tray_icon())
         self.tray.setToolTip("ChromaSub")
@@ -140,6 +146,45 @@ class TrayController:
         tex_path = QAction("选择 TextractorCLI.exe…", self.menu)
         tex_path.triggered.connect(self.on_pick_textractor)
         source_menu.addAction(tex_path)
+
+        thread_menu = self.menu.addMenu("Textractor 线程")
+        threads = self.get_textractor_threads() if self.get_textractor_threads else []
+        locked = next((item for item in threads if item.get("locked")), None)
+        if locked:
+            current = QAction(
+                f"当前锁定：{locked.get('hook') or 'thread'}",
+                self.menu,
+            )
+        else:
+            current = QAction("当前：自动选择主线程", self.menu)
+        current.setEnabled(False)
+        thread_menu.addAction(current)
+        unlock = QAction("解锁 / 恢复自动选择", self.menu)
+        unlock.setEnabled(bool(self.on_textractor_unlock) and bool(locked or threads))
+        if self.on_textractor_unlock:
+            unlock.triggered.connect(self.on_textractor_unlock)
+        thread_menu.addAction(unlock)
+        thread_menu.addSeparator()
+        if not threads:
+            empty_threads = QAction("（尚未收到 Textractor 线程）", self.menu)
+            empty_threads.setEnabled(False)
+            thread_menu.addAction(empty_threads)
+        for item in threads[:24]:
+            hook = item.get("hook") or "unknown"
+            snippet = (item.get("last_text") or "").replace("\n", " ")
+            if len(snippet) > 28:
+                snippet = snippet[:28] + "…"
+            mark = "锁定 · " if item.get("locked") else ""
+            label = f"{mark}{hook}  {snippet}".strip()
+            action = QAction(label, self.menu)
+            action.setCheckable(True)
+            action.setChecked(bool(item.get("locked")))
+            thread_id = str(item.get("thread_id") or "")
+            if self.on_textractor_lock and thread_id:
+                action.triggered.connect(
+                    lambda _=False, tid=thread_id: self.on_textractor_lock(tid)
+                )
+            thread_menu.addAction(action)
 
         mask_label = (
             "切换到：纯透明叠加"

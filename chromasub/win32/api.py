@@ -27,10 +27,15 @@ WS_EX_NOACTIVATE = 0x08000000
 WS_EX_TOPMOST = 0x00000008
 
 HWND_TOPMOST = -1
+HWND_NOTOPMOST = -2
 SWP_NOSIZE = 0x0001
 SWP_NOMOVE = 0x0002
 SWP_NOACTIVATE = 0x0010
 SWP_SHOWWINDOW = 0x0040
+SWP_NOZORDER = 0x0004
+
+MONITOR_DEFAULTTONEAREST = 2
+MDT_EFFECTIVE_DPI = 0
 
 SRCCOPY = 0x00CC0020
 PW_CLIENTONLY = 0x1
@@ -50,6 +55,16 @@ class RECT(Structure):
 
 class POINT(Structure):
     _fields_ = [("x", wintypes.LONG), ("y", wintypes.LONG)]
+
+
+class MONITORINFO(Structure):
+    _fields_ = [
+        ("cbSize", wintypes.DWORD),
+        ("rcMonitor", RECT),
+        ("rcWork", RECT),
+        ("dwFlags", wintypes.DWORD),
+        ("szDevice", wintypes.WCHAR * 32),
+    ]
 
 
 class BITMAPINFOHEADER(Structure):
@@ -73,3 +88,27 @@ class BITMAPINFO(Structure):
 
 
 WNDENUMPROC = WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM) if IS_WINDOWS else None
+
+if IS_WINDOWS:
+    try:
+        user32.GetDpiForWindow.argtypes = [wintypes.HWND]
+        user32.GetDpiForWindow.restype = wintypes.UINT
+    except Exception:
+        pass
+    try:
+        user32.GetDpiForSystem.restype = wintypes.UINT
+    except Exception:
+        pass
+    try:
+        shcore = windll.shcore
+        shcore.GetDpiForMonitor.argtypes = [
+            wintypes.HMONITOR,
+            ctypes.c_int,
+            POINTER(wintypes.UINT),
+            POINTER(wintypes.UINT),
+        ]
+        shcore.GetDpiForMonitor.restype = ctypes.HRESULT
+    except Exception:
+        shcore = None
+else:  # pragma: no cover
+    shcore = None
