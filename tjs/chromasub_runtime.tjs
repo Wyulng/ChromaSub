@@ -124,7 +124,7 @@ function csTrim(s) {
         if (d == " " || d == "\t" || d == "\r" || d == "\n" || d == "　") b--;
         else break;
     }
-    return s.substring(a, b);
+    return s.substring(a, b-a);
 }
 
 function csIsBlank(name) {
@@ -801,7 +801,7 @@ function csStyleTextLayer(layer, tag) {
     global.csSaveLayerState(layer, tag);
     if (tag.indexOf(".msg") >= 0 && layer.width == 1920) {
         try {
-            if (global.csDual()) layer.chFadeEnabled=false;
+            if (global.csStyledMode()) layer.chFadeEnabled=false;
             else if (global.ChromaSub.saved[tag].fade !== void) layer.chFadeEnabled=global.ChromaSub.saved[tag].fade;
         } catch (ef) {}
     }
@@ -827,7 +827,7 @@ function csStyleTextLayer(layer, tag) {
 function csStyleNameLayer(layer, tag) {
     if (layer === void || layer === null) return;
     global.csSaveLayerState(layer, tag);
-    if (global.csDual() && layer.width==792) { layer.top=29; layer.left=422; }
+    if (global.csStyledMode() && layer.width==792) { layer.top=29; layer.left=422; }
     else { layer.top=global.ChromaSub.saved[tag].top; layer.left=global.ChromaSub.saved[tag].left; }
     try { layer.chColor = 0xFFFFFF; } catch (e) {}
     try { layer.edge = true; } catch (e2) {}
@@ -844,17 +844,30 @@ function csForwardDrawText(self, orig, x, y, text, color, opa, aa, sl, sc, sw, o
     }
 }
 
-// Limelight emits interleaved glyphs on one 1920-wide text layer.
-// Keep the game's source coordinates for language separation and deduplication.
-function csDual() {
+// The patch uses 0 for Japanese, 1 for Simplified and 2 for Traditional Chinese.
+// Equal primary and secondary languages share the single-language geometry.
+function csSecondary() {
+    var sub = global.kag.subLanguageType;
+    if (sub === 0 || sub === 1 || sub === 2) {
+        if (sub !== global.kag.languageType) return sub;
+    }
+    return -1;
+}
+
+function csStyledMode() {
     try {
-        var sub = global.kag.subLanguageType;
-        return (sub === 0 && global.kag.languageType > 0) ||
-               (global.kag.languageType === 0 && sub > 0);
+        var main = global.kag.languageType;
+        return main === 0 || main === 1 || main === 2;
     } catch (e) { return false; }
 }
 
-function csDualColor() {
+function csFontFace(lang) {
+    if (lang == 0) return "Yu Gothic";
+    if (lang == 2) return "Microsoft JhengHei";
+    return "微软雅黑";
+}
+
+function csSubtitleColor() {
     var c = global.ChromaSub.outlineColor;
     if (c == 0x3A3F4A || c == 0x2A2724) return 0x883936;
     return c;
@@ -864,9 +877,9 @@ function csBadge(layer, name) {
     var f=layer.font;
     var face=f.face, bold=f.bold, h=f.height;
     try {
-        f.face="微软雅黑"; f.height=int(32*global.ChromaSub.cfg.speakerFontScale); f.bold=true;
+        f.face=global.csFontFace(global.kag.languageType); f.height=int(32*global.ChromaSub.cfg.speakerFontScale); f.bold=true;
         var w=f.getTextWidth(name)+38;
-        layer.fillRect(0,0,w,51,0xBA000000 | global.csDualColor());
+        layer.fillRect(0,0,w,51,0xBA000000 | global.csSubtitleColor());
         layer.fillRect(0,0,6,51,0xFFE8A8AA);
         (global.Layer.drawText incontextof layer)(18,4,name,0xFFFFFF,255,true,0,0,0,0,0);
     } catch (e) {
@@ -875,107 +888,307 @@ function csBadge(layer, name) {
     f.face=face; f.bold=bold; f.height=h;
 }
 
-function csDualLine(layer, str, y, size, edge, col, chinese) {
+function csSubtitleInk(layer, x, y, str, size, edge, col, language) {
     if (str == "") return;
     var oldFace=layer.font.face, oldBold=layer.font.bold;
     var draw = global.Layer.drawText incontextof layer;
     try {
-        layer.font.face=chinese ? "微软雅黑" : "Yu Gothic";
+        layer.font.face=global.csFontFace(language);
         layer.font.bold=true;
         layer.font.height=size;
+        var strength=global.ChromaSub.cfg.glowStrength;
+        if (strength>0) {
+            var halo=global.ChromaSub.glowColor;
+            if (col==0x883936) halo=0xED8980;
+            draw(x,y,str,col,255,true,int(240*strength),halo,edge+3,0,0);
+        }
         var d=int(edge*0.72+0.5);
         for(var dx=-1;dx<=1;dx++) for(var dy=-1;dy<=1;dy++) {
             if(dx==0 && dy==0) continue;
             var off=(dx!=0 && dy!=0)?d:edge;
-            draw(423+dx*off,y+dy*off,str,col,255,true,0,0,0,0,0);
+            draw(x+dx*off,y+dy*off,str,col,255,true,0,0,0,0,0);
         }
-        draw(423,y,str,0xFFFFFF,255,true,0,0,0,0,0);
+        draw(x,y,str,0xFFFFFF,255,true,0,0,0,0,0);
     } catch (eDraw) {
         layer.font.face=oldFace; layer.font.bold=oldBold; throw eDraw;
     }
     layer.font.face=oldFace; layer.font.bold=oldBold;
 }
 
-function csDualPaint(layer) {
+function csSubtitleLine(layer, str, y, size, edge, col, language) {
+    global.csSubtitleInk(layer, 423, y, str, size, edge, col, language);
+}
+
+function csGlyphEntryText(entry) {
+    if (entry === void || entry === null) return "";
+    try {
+        if (entry.text !== void && entry.text !== null) return "" + entry.text;
+    } catch (e) {}
+    return "" + entry;
+}
+
+function csGlyphEntryX(entry, fallback) {
+    try {
+        if (entry.x !== void && entry.x !== null) return entry.x;
+    } catch (e) {}
+    return fallback;
+}
+
+function csRowText(row) {
+    var str = "";
+    if (row === void || row === null || row.chars === void) return str;
+    var n = row.chars.count;
+    var order = [];
+    for (var i = 0; i < n; i++) {
+        var entry = row.chars[i];
+        if (entry === void) continue;
+        order.add(%[i: i, x: global.csGlyphEntryX(entry, i)]);
+    }
+    for (var a = 1; a < order.count; a++) {
+        var cur = order[a];
+        var b = a - 1;
+        while (b >= 0 && (order[b].x > cur.x || (order[b].x == cur.x && order[b].i > cur.i))) {
+            order[b + 1] = order[b];
+            b--;
+        }
+        order[b + 1] = cur;
+    }
+    for (var k = 0; k < order.count; k++) str += global.csGlyphEntryText(row.chars[order[k].i]);
+    return str;
+}
+
+function csStoreGlyph(row, x, text) {
+    if (row === void || text === void || text === null) return false;
+    var s = "" + text;
+    if (s == "") return false;
+    for (var i = 0; i < row.chars.count; i++) {
+        var entry = row.chars[i];
+        if (entry === void) continue;
+        var gt = global.csGlyphEntryText(entry);
+        var gx = global.csGlyphEntryX(entry, i);
+        var dx = gx - x;
+        if (dx < 0) dx = -dx;
+        if (gt == s && dx < 3) return false;
+    }
+    if (row.chars.count >= 240) return false;
+    row.chars.add(%[x: x, text: s]);
+    return true;
+}
+
+function csSubtitleWrap(line, limit) {
+    var parts = [];
+    var pos = 0;
+    if (line == "") return parts;
+    while (pos < line.length) {
+        var end = pos + limit;
+        if (end > line.length) end = line.length;
+        if (end < line.length && line.length - end < 4) end = line.length - 4;
+        while (end > pos + 1 && end < line.length &&
+              ("。！？、，；：」』）》】…!?.,、".indexOf(line.charAt(end)) >= 0 ||
+               "「『（【《".indexOf(line.charAt(end - 1)) >= 0)) end--;
+        parts.add(line.substring(pos, end - pos));
+        pos = end;
+    }
+    return parts;
+}
+
+function csSubtitleLayout(layer) {
     var rows = layer.__csRows;
-    var cn = "", jp = "";
+    var primary = "", secondary = "";
+    var sub = global.csSecondary();
     // Both first rows start at the left margin; wrapped rows are indented.
-    var split = 1;
-    for (var b=1;b<rows.count;b++) {
-        if (rows[b].chars.count>0 && rows[b].offset<7) { split=b; break; }
+    var split = sub < 0 ? rows.count : 1;
+    for (var b = 1; sub >= 0 && b < rows.count; b++) {
+        if (rows[b].chars.count > 0 && rows[b].offset < 7) { split = b; break; }
     }
     for (var r = 0; r < rows.count; r++) {
         var row = rows[r];
-        var str = "";
-        for(var n=0;n<row.chars.count;n++) if(row.chars[n] !== void) str += row.chars[n];
-        if ((r < split) == (global.kag.languageType > 0)) cn += str;
-        else jp += str;
+        var str = global.csRowText(row);
+        if (r < split) primary += str;
+        else secondary += str;
     }
     var cfg = global.ChromaSub.cfg;
-    var c=global.csDualColor();
     var edge = int(2 * cfg.outlineStrength + 0.5);
-    var h = layer.font.height;
-    var zh = cfg.fontSize > 0 ? cfg.fontSize : int(39*cfg.mainLangFontScale+0.5);
-    var ja = int(26*cfg.subLangFontScale+0.5);
-    zh = global.csClamp(zh,34,48);
-    ja = global.csClamp(ja,26,34);
-    var cw = int(1350/zh), jw = int(1350/ja);
-    var nc = int((cn.length+cw-1)/cw), nj = int((jp.length+jw-1)/jw);
-    while (nc*(zh+8)+nj*(ja+7)>194 && zh>22) {
-        zh--; if(ja>20) ja--;
-        cw=int(1350/zh); jw=int(1350/ja);
-        nc=int((cn.length+cw-1)/cw); nj=int((jp.length+jw-1)/jw);
+    var mainSize = cfg.fontSize > 0 ? cfg.fontSize : int(39 * cfg.mainLangFontScale + 0.5);
+    var subSize = int(26 * cfg.subLangFontScale + 0.5);
+    mainSize = global.csClamp(mainSize, 34, 48);
+    subSize = global.csClamp(subSize, 26, 34);
+    var mainLimit = int(1350 / mainSize), subLimit = int(1350 / subSize);
+    var mainLines = int((primary.length + mainLimit - 1) / mainLimit), subLines = int((secondary.length + subLimit - 1) / subLimit);
+    while (mainLines * (mainSize + 8) + subLines * (subSize + 7) > 194 && mainSize > 22) {
+        mainSize--; if (subSize > 20) subSize--;
+        mainLimit = int(1350 / mainSize); subLimit = int(1350 / subSize);
+        mainLines = int((primary.length + mainLimit - 1) / mainLimit); subLines = int((secondary.length + subLimit - 1) / subLimit);
     }
-    var y=88;
-    layer.fillRect(395,75,1460,224,0);
-    try {
-        for(var lang=0;lang<2;lang++) {
-            var line=lang==0 ? jp : cn;
-            var size=lang==0 ? ja : zh;
-            var limit=lang==0 ? jw : cw;
-            var stroke=lang==0 ? 2 : edge;
-            var pos=0;
-            while(pos<line.length) {
-                var end=pos+limit;
-                if(end>line.length) end=line.length;
-                if(end<line.length && line.length-end<4) end=line.length-4;
-                while(end>pos+1 && end<line.length &&
-                      ("。！？、，；：」』）》】…!?.,、".indexOf(line.charAt(end))>=0 ||
-                       "「『（【《".indexOf(line.charAt(end-1))>=0)) end--;
-                global.csDualLine(layer,line.substring(pos,end),y,size,stroke,c,lang==1);
-                pos=end;
-                y+=size+(lang==0 ? 7 : 8);
-            }
-        }
-    } catch (e) { layer.font.height=h; throw e; }
-    layer.font.height=h;
+    var lines = [];
+    var y = 88;
+    var subParts = global.csSubtitleWrap(secondary, subLimit);
+    for (var s = 0; s < subParts.count; s++) {
+        lines.add(%[text: subParts[s], y: y, size: subSize, stroke: 2, lang: 0, language: sub]);
+        y += subSize + 7;
+    }
+    var mainParts = global.csSubtitleWrap(primary, mainLimit);
+    for (var m = 0; m < mainParts.count; m++) {
+        lines.add(%[text: mainParts[m], y: y, size: mainSize, stroke: edge, lang: 1, language: global.kag.languageType]);
+        y += mainSize + 8;
+    }
+    return %[primary: primary, secondary: secondary, mainSize: mainSize, subSize: subSize, color: global.csSubtitleColor(), lines: lines];
 }
 
-function csDualGlyph(layer,x,y,text,color) {
+function csSubtitlePaint(layer) {
+    var layout = global.csSubtitleLayout(layer);
+    var h = layer.font.height;
+    try { layer.__csPainting = true; } catch (ePaintFlag) {}
+    try {
+        layer.fillRect(395, 75, 1460, 224, 0);
+        try {
+            for (var i = 0; i < layout.lines.count; i++) {
+                var item = layout.lines[i];
+                global.csSubtitleLine(layer, item.text, item.y, item.size, item.stroke, layout.color, item.language);
+            }
+        } catch (e) { layer.font.height = h; throw e; }
+        layer.font.height = h;
+    } catch (ePaint) {
+        try { layer.__csPainting = false; } catch (ePaintOff) {}
+        throw ePaint;
+    }
+    try { layer.__csPainting = false; } catch (ePaintDone) {}
+}
+
+function csSubtitleGlyph(layer,x,y,text,color) {
     if (global.csColorLum(color)<140) return;
-    if (layer.__csSerial != global.ChromaSub.serial) {
+    var sub=global.csSecondary();
+    var mode=""+global.kag.languageType+"/"+sub;
+    if (layer.__csSerial != global.ChromaSub.serial || layer.__csMode !== mode) {
+        layer.__csMode=mode;
         layer.__csSerial = global.ChromaSub.serial;
         layer.__csStart = global.System.getTickCount();
         layer.__csProgress = 0;
         layer.__csRows = [];
     }
     var rows=layer.__csRows;
-    var r=int((y-135)/35.6+0.5);
+    var r=int((y-135)/(sub<0 ? 51 : 35.6)+0.5);
     if(r<0 || r>6) return;
     while(rows.count<=r) rows.add(%[offset:0,chars:[]]);
     var row=rows[r];
     if(row.chars.count==0) row.offset=x-468;
-    var ix=int((x-468-row.offset)/26+0.5);
-    if(ix<0 || ix>100) return;
-    if (ix>0 && ix<row.chars.count && row.chars[ix]===text) return;
-    row.chars[ix]=text;
-    global.csDualPaint(layer);
-    // Keep timing diagnostics bounded; never log dialogue text.
-    if (r==0 && ix>=layer.__csProgress && layer.__csProgress<16) {
-        layer.__csProgress=ix+8;
-        global.csLog("dual paint chars="+(ix+1)+" elapsed="+(global.System.getTickCount()-layer.__csStart)+"ms");
+    var added = global.csStoreGlyph(row, x, text);
+    if (row.chars.count == 0) return;
+    if (!added) {
+        // The engine redraws earlier glyphs while a line is streaming. Painting
+        // again on those duplicates clears and redraws the whole subtitle.
+        // After the line ends, the game may clear the bitmap and redraw those
+        // same glyphs. Restore immediately when that happens outside processCh.
+        try {
+            if (!layer.__csInProcessCh && global.csSubtitleBandEmpty(layer))
+                global.csRestoreSubtitleLayer(layer);
+        } catch (eDup) {}
+        return;
     }
-    if(ix==0 && !layer.__csReported) { global.csLog("dual draw "+layer.__chromasubDrawTag); layer.__csReported=true; }
+    // The game redraws the text layer as each glyph arrives. Repaint the
+    // accumulated line once per new glyph; duplicate redraws are ignored above.
+    global.csSubtitlePaint(layer);
+    global.csRememberHold(layer);
+    try { global.ChromaSub.holdGlyphTick = global.System.getTickCount(); } catch (eTick) {}
+    // Keep timing diagnostics bounded; never log dialogue text.
+    var painted = row.chars.count;
+    if (r==0 && painted>=layer.__csProgress && layer.__csProgress<16) {
+        layer.__csProgress=painted+8;
+        global.csLog("paint mode="+layer.__csMode+" chars="+painted+" elapsed="+(global.System.getTickCount()-layer.__csStart)+"ms");
+    }
+    if(painted==1 && !layer.__csReported) { global.csLog("subtitle draw "+layer.__chromasubDrawTag); layer.__csReported=true; }
+}
+
+function csRememberHold(layer) {
+    try {
+        global.ChromaSub.holdSerial = layer.__csSerial;
+        global.ChromaSub.holdMode = layer.__csMode;
+        global.ChromaSub.holdRows = layer.__csRows;
+        global.ChromaSub.holdTag = layer.__chromasubDrawTag;
+    } catch (eHold) {}
+}
+
+function csSubtitleBandEmpty(layer) {
+    // Sample the painted dialogue band. A cleared text layer reads back as 0.
+    // Check likely ink first, then a denser grid so a short visible line is kept.
+    var xs = [440, 468, 520, 640, 760, 520, 700];
+    var ys = [100, 112, 140, 155, 168, 175, 190];
+    var seen = false;
+    for (var i = 0; i < 7; i++) {
+        try {
+            var px = global.csU32(layer.getMainPixel(xs[i], ys[i]));
+            seen = true;
+            if (px != 0) return false;
+        } catch (ePix) {}
+    }
+    for (var y = 90; y <= 200; y += 10) {
+        for (var x = 430; x <= 980; x += 18) {
+            try {
+                var dense = global.csU32(layer.getMainPixel(x, y));
+                seen = true;
+                if (dense != 0) return false;
+            } catch (eDense) {}
+        }
+    }
+    if (!seen) return false;
+    return true;
+}
+
+function csRestoreSubtitleLayer(layer) {
+    if (layer === void || layer === null) return;
+    if (!global.ChromaSub.enabled || !global.csStyledMode()) return;
+    if (typeof global.ChromaSub.holdRows == "undefined" || global.ChromaSub.holdRows === void) return;
+    if (global.ChromaSub.holdSerial != global.ChromaSub.serial) return;
+    try { if (layer.width != 1920) return; } catch (eW) { return; }
+    try {
+        if (typeof layer.__chromasubDrawTag != "undefined" && global.ChromaSub.holdTag !== void &&
+            layer.__chromasubDrawTag != global.ChromaSub.holdTag) return;
+    } catch (eTag) {}
+    if (!global.csSubtitleBandEmpty(layer)) return;
+    try {
+        layer.__csRows = global.ChromaSub.holdRows;
+        layer.__csSerial = global.ChromaSub.holdSerial;
+        layer.__csMode = global.ChromaSub.holdMode;
+        global.csSubtitlePaint(layer);
+    } catch (eRestore) {}
+}
+
+function csHoldSubtitles() {
+    try {
+        if (!global.ChromaSub.enabled || !global.csStyledMode()) return;
+        if (typeof global.ChromaSub.holdRows == "undefined" || global.ChromaSub.holdRows === void) return;
+        if (global.ChromaSub.holdSerial != global.ChromaSub.serial) return;
+        var now = global.System.getTickCount();
+        // Stay off the streaming path. After the line ends, restore on the next frame
+        // if the game cleared the bitmap and no drawText restore already ran.
+        if (typeof global.ChromaSub.holdGlyphTick != "undefined" && global.ChromaSub.holdGlyphTick !== void &&
+            now - global.ChromaSub.holdGlyphTick < 40) return;
+        if (typeof global.ChromaSub.holdTick != "undefined" && global.ChromaSub.holdTick !== void &&
+            now - global.ChromaSub.holdTick < 16) return;
+        global.ChromaSub.holdTick = now;
+        global.csEachMessage0(function(ml, tag) {
+            try { if (ml.textLayer !== void) global.csRestoreSubtitleLayer(ml.textLayer); } catch (eR) {}
+        });
+    } catch (eHoldTick) {}
+}
+
+function csBindHold() {
+    try {
+        if (global.ChromaSub.holdBound) return;
+        if (typeof System.addContinuousHandler == "undefined") return;
+        global.ChromaSub.holdHandler = global.csHoldSubtitles;
+        global.System.addContinuousHandler(global.ChromaSub.holdHandler);
+        global.ChromaSub.holdBound = true;
+    } catch (eBindHold) {}
+}
+
+function csUnbindHold() {
+    try {
+        if (global.ChromaSub.holdBound && typeof System.removeContinuousHandler != "undefined")
+            global.System.removeContinuousHandler(global.ChromaSub.holdHandler);
+    } catch (eUnhold) {}
+    try { global.ChromaSub.holdBound = false; } catch (eFlag) {}
+    try { global.ChromaSub.holdRows = void; } catch (eClear) {}
 }
 
 function csWrapDrawText(layer, tag) {
@@ -985,10 +1198,8 @@ function csWrapDrawText(layer, tag) {
         var orig = layer.drawText;
         if (orig === void) return;
         layer.__csSerial = -1;
-        if (typeof layer.__csRows == "undefined") layer.__csRows = [];
-        if (global.ChromaSub.enabled && tag.indexOf(".text")>=0 && layer.__csRows.count>0 && global.csDual()) {
-            try { global.csDualPaint(layer); } catch (ePaint) {global.csLog(ePaint.message);}
-        }
+        layer.__csMode = "";
+        layer.__csRows = [];
         layer.__csReported = false;
         layer.__chromasubInDraw = false;
         layer.__chromasubOrigDrawText = orig;
@@ -996,18 +1207,22 @@ function csWrapDrawText(layer, tag) {
             var self = this;
             var orig = self.__chromasubOrigDrawText;
             if (global.ChromaSub.enabled && self.__chromasubDrawTag.indexOf(".name")>=0 &&
-                global.csDual() && global.ChromaSub.currentSpeaker!="") {
+                global.csStyledMode() && global.ChromaSub.currentSpeaker!="") {
                 try {
-                    global.csBadge(self,global.ChromaSub.currentSpeaker);
+                    var label=global.csTrim(text);
+                    var start=label.indexOf("【"), stop=label.indexOf("】");
+                    if (start>=0 && stop>start) label=global.csTrim(label.substring(start+1,stop-start-1));
+                    if (label=="") label=global.ChromaSub.currentSpeaker;
+                    global.csBadge(self,label);
                     return;
                 } catch (eb) { if(!self.__csReported) global.csLog("badge "+eb.message); }
             }
-            if (global.ChromaSub.enabled && self.__chromasubDrawTag.indexOf(".text") >= 0 && self.width == 1920 && global.csDual()) {
+            if (global.ChromaSub.enabled && self.__chromasubDrawTag.indexOf(".text") >= 0 && self.width == 1920 && global.csStyledMode()) {
                 try {
-                    global.csDualGlyph(self,x,y,text,color);
+                    global.csSubtitleGlyph(self,x,y,text,color);
                     return;
                 } catch (ed) {
-                    global.csLog("dual failed "+ed.message);
+                    global.csLog("subtitle failed "+ed.message);
                     self.__csReported=true;
                 }
             }
@@ -1081,6 +1296,41 @@ function csWrapDrawText(layer, tag) {
         } incontextof layer;
         layer.__chromasubDrawWrapped = true;
         try { layer.__chromasubDrawTag = tag; } catch (eT) {}
+        try { if (tag.indexOf(".text") >= 0) global.csWrapLayerClear(layer); } catch (eClr) {}
+    } catch (e) {}
+}
+
+function csWrapLayerClear(layer) {
+    if (layer === void || layer === null) return;
+    try {
+        if (typeof layer.__chromasubClearWrapped != "undefined" && layer.__chromasubClearWrapped) return;
+        if (typeof layer.fillRect == "undefined" || layer.fillRect === void) return;
+        layer.__chromasubOrigFillRect = layer.fillRect;
+        layer.fillRect = function(x, y, w, h, color) {
+            var self = this;
+            var ret = (self.__chromasubOrigFillRect incontextof self)(...);
+            try {
+                if (self.__csPainting) return ret;
+                // During processCh the engine may clear and then redraw glyphs.
+                // The processCh wrapper restores only if the band is still empty.
+                if (self.__csInProcessCh) return ret;
+                if (global.ChromaSub.enabled && global.csStyledMode() && global.csSubtitleBandEmpty(self))
+                    global.csRestoreSubtitleLayer(self);
+            } catch (eHoldClr) {}
+            return ret;
+        } incontextof layer;
+        layer.__chromasubClearWrapped = true;
+    } catch (eWrapClr) {}
+}
+
+function csUnwrapLayerClear(layer) {
+    if (layer === void || layer === null) return;
+    try {
+        if (layer.__chromasubOrigFillRect !== void) {
+            layer.fillRect = layer.__chromasubOrigFillRect;
+            layer.__chromasubOrigFillRect = void;
+        }
+        layer.__chromasubClearWrapped = false;
     } catch (e) {}
 }
 
@@ -1091,6 +1341,7 @@ function csUnwrapDrawText(layer) {
             layer.drawText = layer.__chromasubOrigDrawText;
         }
         layer.__chromasubDrawWrapped = false;
+        try { global.csUnwrapLayerClear(layer); } catch (eClr) {}
     } catch (e) {}
 }
 
@@ -1102,7 +1353,7 @@ function csBindStream(ml) {
     ml.__csFadeTime = ml.calcChFadeTime;
     ml.calcChFadeTime = function() {
         try {
-            if (global.ChromaSub.enabled && global.csDual() && this.textLayer.width == 1920 &&
+            if (global.ChromaSub.enabled && global.csStyledMode() && this.textLayer.width == 1920 &&
                 this.textLayer.__chromasubDrawWrapped) return 0;
         } catch (eMissingLayer) {}
         return (this.__csFadeTime incontextof this)(...);
@@ -1138,7 +1389,25 @@ function csHookMessageLayer(ml, pageTag) {
                         global.csStyleTextLayer(ml, pageTag + ".msg");
                     }
                 } catch (eHook) {}
-                return (ml.__chromasubOrigProcessCh incontextof ml)(...);
+                try { ml.__csInProcessCh = true; } catch (eInMl) {}
+                try { if (ml.textLayer !== void) ml.textLayer.__csInProcessCh = true; } catch (eInTx) {}
+                var ret = void;
+                try {
+                    ret = (ml.__chromasubOrigProcessCh incontextof ml)(...);
+                } catch (eProc) {
+                    try { ml.__csInProcessCh = false; } catch (eOutMl0) {}
+                    try { if (ml.textLayer !== void) ml.textLayer.__csInProcessCh = false; } catch (eOutTx0) {}
+                    throw eProc;
+                }
+                try { ml.__csInProcessCh = false; } catch (eOutMl) {}
+                try { if (ml.textLayer !== void) ml.textLayer.__csInProcessCh = false; } catch (eOutTx) {}
+                // The line-complete clear often happens inside this call. Restore
+                // before the frame is presented so the finished subtitle does not blink.
+                try {
+                    if (global.ChromaSub.enabled && ml.textLayer !== void && global.csSubtitleBandEmpty(ml.textLayer))
+                        global.csRestoreSubtitleLayer(ml.textLayer);
+                } catch (eEndHold) {}
+                return ret;
             } incontextof ml;
             ml.__chromasubProcessWrapped = true;
         }
@@ -1277,6 +1546,7 @@ global.ChromaSub.install = function() {
             throw new Exception("fore.messages[0].textLayer unavailable");
         global.ChromaSub.installed = true;
         if (global.ChromaSub.enabled) global.csOnSpeaker(global.ChromaSub.currentSpeaker);
+        global.csBindHold();
         global.csLog("runtime installed");
     } catch (e) {
         global.csLog("install failed: " + e.message + " " + e.trace);
@@ -1299,6 +1569,7 @@ global.ChromaSub.shutdown = function() {
             } catch (e) {}
         });
         global.ChromaSub.restoreStyles();
+        global.csUnbindHold();
         global.ChromaSub.installed = false;
         global.csLog("runtime shutdown");
     } catch (e) {
