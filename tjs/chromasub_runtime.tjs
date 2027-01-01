@@ -1,25 +1,29 @@
 // ChromaSub in-process TJS2 runtime for Kirikiri 2 / Kirikiri Z.
-// Hooks only dialogue message layers and kag.drawName. Every callback is
+// Hooks only dialogue message layers and global.kag.drawName. Every callback is
 // isolated so a single failure falls back to the game's original rendering.
 
 if (typeof global.ChromaSub != "undefined" && global.ChromaSub !== void && global.ChromaSub.installed) {
+    global.ChromaSub.installed = false;
     try {
         if (typeof global.__ChromaSubBoot != "undefined") {
             global.ChromaSub.reload(global.__ChromaSubBoot);
         }
-    } catch (eReload) {}
+    } catch (eReload) { global.csLog("reload failed: " + eReload.message); }
 } else {
 
-var ChromaSub = %[];
-global.ChromaSub = ChromaSub;
+var csPreviousSpeaker = "";
+try {
+    if (global.ChromaSub.currentSpeaker !== void) csPreviousSpeaker = global.ChromaSub.currentSpeaker;
+} catch (ePrevious) {}
+global.ChromaSub = %[];
 
-ChromaSub.installed = false;
-ChromaSub.enabled = true;
-ChromaSub.currentSpeaker = "";
-ChromaSub.currentKey = "";
-ChromaSub.narration = true;
-ChromaSub.cache = %[];
-ChromaSub.cfg = %[
+global.ChromaSub.installed = false;
+global.ChromaSub.enabled = true;
+global.ChromaSub.currentSpeaker = csPreviousSpeaker;
+global.ChromaSub.currentKey = "";
+global.ChromaSub.narration = true;
+global.ChromaSub.cache = %[];
+global.ChromaSub.cfg = %[
     enabled: true,
     outlineStrength: 1.0,
     glowStrength: 0.35,
@@ -29,10 +33,11 @@ ChromaSub.cfg = %[
     speakerFontScale: 1.16,
     colorOverrides: %[]
 ];
-ChromaSub.saved = %[];
-ChromaSub.outlineColor = 0x2A2724;
-ChromaSub.glowColor = 0x8A847C;
-ChromaSub.hairColor = 0xD8D2C8;
+global.ChromaSub.serial = 1;
+global.ChromaSub.saved = %[];
+global.ChromaSub.outlineColor = 0x2A2724;
+global.ChromaSub.glowColor = 0x8A847C;
+global.ChromaSub.hairColor = 0xD8D2C8;
 
 function csWinPathToStorage(p) {
     if (p === void || p === null) return "";
@@ -57,7 +62,7 @@ function csLogStorage() {
     } catch (e) {}
     try {
         if (typeof global.__ChromaSubLogPath != "undefined" && global.__ChromaSubLogPath !== void)
-            return csWinPathToStorage(global.__ChromaSubLogPath);
+            return global.csWinPathToStorage(global.__ChromaSubLogPath);
     } catch (e2) {}
     try {
         var app = "";
@@ -65,41 +70,24 @@ function csLogStorage() {
             try { if (System.getenv !== void) app = "" + System.getenv("APPDATA"); } catch (eG) {}
             try { if (app == "" && System.environment !== void) app = "" + System.environment["APPDATA"]; } catch (eE) {}
         }
-        if (app != "") return csWinPathToStorage(app + "\\ChromaSub\\plugin.log");
+        if (app != "") return global.csWinPathToStorage(app + "\\ChromaSub\\plugin.log");
     } catch (e3) {}
     return "";
 }
 
+global.ChromaSub.events = [];
 function csAppendPluginLog(msg) {
-    var storage = csLogStorage();
-    if (storage == "") return;
-    var line = "[ChromaSub] " + msg;
-    try {
-        var ws = new TextWriteStream(storage, "a");
-        try { ws.write(line); } catch (eW) { try { ws.write(line + "\r\n"); } catch (eW2) {} }
-        try { ws.destruct(); } catch (eD) {}
-        return;
-    } catch (eA) {}
-    try {
-        var prev = "";
-        try {
-            if (Storages.isExistentStorage(storage)) {
-                var rs = new TextReadStream(storage);
-                try { prev = rs.read(0); } catch (eR0) { try { prev = rs.read(); } catch (eR1) {} }
-                try { rs.destruct(); } catch (eR2) {}
-            }
-        } catch (eR) {}
-        var ws2 = new TextWriteStream(storage);
-        ws2.write(prev + line + "\r\n");
-        try { ws2.destruct(); } catch (eD2) {}
-    } catch (eW3) {}
+    var lines = global.ChromaSub.events;
+    lines.add("" + msg);
+    if (lines.count > 64) lines.erase(0);
+    lines.save(global.csLogStorage() + ".tjs", "u");
 }
 
 function csLog(msg) {
     try {
         if (typeof Debug != "undefined" && Debug !== void) Debug.message("[ChromaSub] " + msg);
     } catch (e) {}
-    try { csAppendPluginLog(msg); } catch (e2) {}
+    try { global.csAppendPluginLog(msg); } catch (e2) {}
 }
 
 function csHexByte(n) {
@@ -109,12 +97,12 @@ function csHexByte(n) {
 }
 
 function csIntToHex(c) {
-    c = csU32(c);
-    return "#" + csHexByte((c >> 16) & 255) + csHexByte((c >> 8) & 255) + csHexByte(c & 255);
+    c = global.csU32(c);
+    return "#" + global.csHexByte((c >> 16) & 255) + global.csHexByte((c >> 8) & 255) + global.csHexByte(c & 255);
 }
 
 function csColorLum(color) {
-    var c = csU32(color);
+    var c = global.csU32(color);
     var r = (c >> 16) & 255;
     var g = (c >> 8) & 255;
     var b = c & 255;
@@ -140,7 +128,7 @@ function csTrim(s) {
 }
 
 function csIsBlank(name) {
-    return csTrim(name) == "";
+    return global.csTrim(name) == "";
 }
 
 function csFoldChar(ch) {
@@ -169,13 +157,13 @@ function csFoldChar(ch) {
 }
 
 function csNormalize(name) {
-    var s = csTrim(name);
+    var s = global.csTrim(name);
     var out = "";
     for (var i = 0; i < s.length; i++) {
         var ch = s.charAt(i);
         if (ch == " " || ch == "\t" || ch == "　" || ch == "[" || ch == "]" ||
             ch == "【" || ch == "】" || ch == "「" || ch == "」") continue;
-        out += csFoldChar(ch);
+        out += global.csFoldChar(ch);
     }
     return out;
 }
@@ -209,7 +197,7 @@ function csHexToInt(hex) {
     if (s.charAt(0) == "#") s = s.substring(1);
     if (s.length != 6) return 0xC8D0DC;
     var n = 0;
-    for (var i = 0; i < 6; i++) n = (n << 4) | csHexDigit(s.charAt(i));
+    for (var i = 0; i < 6; i++) n = (n << 4) | global.csHexDigit(s.charAt(i));
     return n;
 }
 
@@ -243,8 +231,8 @@ function csRgbToHsv(r, g, b) {
 function csHsvToRgb(h, s, v) {
     while (h < 0) h += 1.0;
     while (h >= 1.0) h -= 1.0;
-    s = csClamp(s, 0.0, 1.0);
-    v = csClamp(v, 0.0, 1.0);
+    s = global.csClamp(s, 0.0, 1.0);
+    v = global.csClamp(v, 0.0, 1.0);
     var r, g, b;
     if (s == 0.0) {
         r = v; g = v; b = v;
@@ -278,32 +266,32 @@ function csPow24(x) {
 function csLumChan(c) {
     var x = c / 255.0;
     if (x <= 0.04045) return x / 12.92;
-    return csPow24((x + 0.055) / 1.055);
+    return global.csPow24((x + 0.055) / 1.055);
 }
 
 function csContrastWhite(r, g, b) {
-    var l = 0.2126 * csLumChan(r) + 0.7152 * csLumChan(g) + 0.0722 * csLumChan(b);
+    var l = 0.2126 * global.csLumChan(r) + 0.7152 * global.csLumChan(g) + 0.0722 * global.csLumChan(b);
     return 1.05 / (l + 0.05);
 }
 
 function csDeriveOutlineGlow(r, g, b) {
-    var hsv = csRgbToHsv(r, g, b);
+    var hsv = global.csRgbToHsv(r, g, b);
     var h = hsv[0], s = hsv[1], v = hsv[2];
     if (s < 0.12) {
         if (v < 0.35) return [0x12, 0x12, 0x18, 0x7A, 0x7A, 0x88];
         if (v > 0.78) return [0x3A, 0x3F, 0x4A, 0xB8, 0xBC, 0xC8];
         return [0x1E, 0x2A, 0x44, 0x8F, 0xA4, 0xC8];
     }
-    var outline_s = csClamp(s * 2.55, 0.52, 0.78);
+    var outline_s = global.csClamp(s * 2.55, 0.52, 0.78);
     if (s * 2.55 < 0.52) outline_s = 0.52;
     var outline_v = 0.42;
-    var glow_s = csClamp(s * 2.05, 0.42, 0.62);
+    var glow_s = global.csClamp(s * 2.05, 0.42, 0.62);
     if (s * 2.05 < 0.42) glow_s = 0.42;
     var glow_v = 0.91;
-    var o = csHsvToRgb(h, outline_s, outline_v);
-    var gl = csHsvToRgb(h, glow_s, glow_v);
-    if (csContrastWhite(o[0], o[1], o[2]) < 4.5) {
-        o = csHsvToRgb(h, csClamp(outline_s + 0.06, 0.0, 0.82), 0.32);
+    var o = global.csHsvToRgb(h, outline_s, outline_v);
+    var gl = global.csHsvToRgb(h, glow_s, glow_v);
+    if (global.csContrastWhite(o[0], o[1], o[2]) < 4.5) {
+        o = global.csHsvToRgb(h, global.csClamp(outline_s + 0.06, 0.0, 0.82), 0.32);
     }
     return [o[0], o[1], o[2], gl[0], gl[1], gl[2]];
 }
@@ -323,18 +311,18 @@ function csLayerInt(layer, prop, fallback) {
 
 function csNeedsCapture(layer) {
     if (layer === void || layer === null) return true;
-    var iw = csLayerInt(layer, "imageWidth", 0);
-    var ih = csLayerInt(layer, "imageHeight", 0);
+    var iw = global.csLayerInt(layer, "imageWidth", 0);
+    var ih = global.csLayerInt(layer, "imageHeight", 0);
     return iw < 4 || ih < 4;
 }
 
 function csChildBounds(layer, depth) {
     var box = %[w: 0, h: 0];
     if (layer === void || layer === null || depth > 6) return box;
-    var dw = csLayerInt(layer, "width", 0);
-    var dh = csLayerInt(layer, "height", 0);
-    var iw = csLayerInt(layer, "imageWidth", 0);
-    var ih = csLayerInt(layer, "imageHeight", 0);
+    var dw = global.csLayerInt(layer, "width", 0);
+    var dh = global.csLayerInt(layer, "height", 0);
+    var iw = global.csLayerInt(layer, "imageWidth", 0);
+    var ih = global.csLayerInt(layer, "imageHeight", 0);
     if (dw > box.w) box.w = dw;
     if (dh > box.h) box.h = dh;
     if (iw > box.w) box.w = iw;
@@ -348,9 +336,9 @@ function csChildBounds(layer, depth) {
         try {
             var ch = kids[i];
             if (ch === void || ch === null) continue;
-            var cb = csChildBounds(ch, depth + 1);
-            var cl = csLayerInt(ch, "left", 0);
-            var ct = csLayerInt(ch, "top", 0);
+            var cb = global.csChildBounds(ch, depth + 1);
+            var cl = global.csLayerInt(ch, "left", 0);
+            var ct = global.csLayerInt(ch, "top", 0);
             if (cl + cb.w > box.w) box.w = cl + cb.w;
             if (ct + cb.h > box.h) box.h = ct + cb.h;
         } catch (e3) {}
@@ -363,8 +351,8 @@ function csAbsPos(layer) {
     var cur = layer;
     for (var i = 0; i < 12; i++) {
         if (cur === void || cur === null) break;
-        x += csLayerInt(cur, "left", 0);
-        y += csLayerInt(cur, "top", 0);
+        x += global.csLayerInt(cur, "left", 0);
+        y += global.csLayerInt(cur, "top", 0);
         var nxt = void;
         try { nxt = cur.parent; } catch (e) { break; }
         if (nxt === void || nxt === null || nxt === cur) break;
@@ -375,11 +363,10 @@ function csAbsPos(layer) {
 
 function csMakeTempLayer(w, h) {
     var win = void;
-    try { if (typeof global.kag != "undefined") win = kag; } catch (e) {}
+    try { if (typeof global.kag != "undefined") win = global.kag; } catch (e) {}
     var tmp = void;
-    try { tmp = new Layer(win, null); } catch (e2) {
-        try { tmp = new Layer(win, kag.fore.base); } catch (e3) { return void; }
-    }
+    // A parentless Layer can replace the window's primary drawing surface.
+    try { tmp = new Layer(win, global.kag.fore.base); } catch (e3) { return void; }
     try { tmp.visible = false; } catch (e4) {}
     try { tmp.setImageSize(w, h); } catch (e5) {
         try { tmp.setSize(w, h); tmp.imageWidth = w; tmp.imageHeight = h; } catch (e6) {}
@@ -415,12 +402,12 @@ function csPiledChildren(dst, src, ox, oy, depth) {
             var ch = kids[i];
             if (ch === void || ch === null) continue;
             try { if (!ch.visible) continue; } catch (eV) {}
-            var cl = ox + csLayerInt(ch, "left", 0);
-            var ct = oy + csLayerInt(ch, "top", 0);
-            var iw = csLayerInt(ch, "imageWidth", 0);
-            var ih = csLayerInt(ch, "imageHeight", 0);
-            if (iw >= 2 && ih >= 2) csSafePiledCopy(dst, cl, ct, ch, 0, 0, iw, ih);
-            csPiledChildren(dst, ch, cl, ct, depth + 1);
+            var cl = ox + global.csLayerInt(ch, "left", 0);
+            var ct = oy + global.csLayerInt(ch, "top", 0);
+            var iw = global.csLayerInt(ch, "imageWidth", 0);
+            var ih = global.csLayerInt(ch, "imageHeight", 0);
+            if (iw >= 2 && ih >= 2) global.csSafePiledCopy(dst, cl, ct, ch, 0, 0, iw, ih);
+            global.csPiledChildren(dst, ch, cl, ct, depth + 1);
         } catch (e3) {}
     }
 }
@@ -433,20 +420,38 @@ function csReleaseTempLayer(tmp) {
     }
 }
 
-function csCaptureLayer(src) {
+function csCaptureLayer(src, useCenter) {
     var cap = %[layer: src, owned: false, reason: "direct"];
     if (src === void || src === null) {
         cap.reason = "no_layer";
         return cap;
     }
-    if (!csNeedsCapture(src)) return cap;
-    var box = csChildBounds(src, 0);
+    if (useCenter || global.csLayerName(src) == "L[face]") {
+        // Limelight's base is taller than the viewport. Sample the centered bust using width.
+        var base = global.kag.fore.base;
+        var bw = global.csLayerInt(base, "width", 0);
+        var bh = global.csLayerInt(base, "height", 0);
+        if (bw < 4 || bh < 4) return cap;
+        var aw = int(bw * 0.14);
+        var ah = int(bw * 0.255);
+        var portraitCrop = global.csMakeTempLayer(aw, ah);
+        if (portraitCrop === void) return cap;
+        cap.layer = portraitCrop;
+        cap.owned = true;
+        cap.reason = "center";
+        if (!global.csSafePiledCopy(portraitCrop, 0, 0, base, int(bw * 0.43),
+                int(bw * 0.09) - global.csLayerInt(base, "top", 0), aw, ah))
+            cap.reason = "copy_failed";
+        return cap;
+    }
+    if (!global.csNeedsCapture(src)) return cap;
+    var box = global.csChildBounds(src, 0);
     var w = box.w, h = box.h;
     if (w < 4 || h < 4) {
         try {
-            if (typeof global.kag != "undefined" && kag.fore !== void && kag.fore.base !== void) {
-                var bw = csLayerInt(kag.fore.base, "width", 0);
-                var bh = csLayerInt(kag.fore.base, "height", 0);
+            if (typeof global.kag != "undefined" && global.kag.fore !== void && global.kag.fore.base !== void) {
+                var bw = global.csLayerInt(global.kag.fore.base, "width", 0);
+                var bh = global.csLayerInt(global.kag.fore.base, "height", 0);
                 if (bw >= 4 && bh >= 4) {
                     w = 280; if (w > bw) w = bw;
                     h = 280; if (h > bh) h = bh;
@@ -460,100 +465,61 @@ function csCaptureLayer(src) {
     }
     if (w > 1280) w = 1280;
     if (h > 1280) h = 1280;
-    var tmp = csMakeTempLayer(w, h);
+    var tmp = global.csMakeTempLayer(w, h);
     if (tmp === void) {
         cap.reason = "no_temp_layer";
         return cap;
     }
     var copied = false;
     try {
-        var iw = csLayerInt(src, "imageWidth", 0);
-        var ih = csLayerInt(src, "imageHeight", 0);
-        if (iw >= 2 && ih >= 2) copied = csSafePiledCopy(tmp, 0, 0, src, 0, 0, iw, ih) || copied;
-        csPiledChildren(tmp, src, 0, 0, 0);
+        var iw = global.csLayerInt(src, "imageWidth", 0);
+        var ih = global.csLayerInt(src, "imageHeight", 0);
+        if (iw >= 2 && ih >= 2) copied = global.csSafePiledCopy(tmp, 0, 0, src, 0, 0, iw, ih) || copied;
+        global.csPiledChildren(tmp, src, 0, 0, 0);
         copied = true;
-        if (csNeedsCapture(src)) {
-            try {
-                if (kag.fore !== void && kag.fore.base !== void) {
-                    var abs = csAbsPos(src);
-                    var ax = abs[0], ay = abs[1];
-                    var dw = csLayerInt(src, "width", w);
-                    var dh = csLayerInt(src, "height", h);
-                    if (dw < 4) dw = w;
-                    if (dh < 4) dh = h;
-                    if (ax < 400) {
-                        csSafePiledCopy(tmp, 0, 0, kag.fore.base, ax, ay, dw, dh);
-                    }
-                }
-            } catch (eF) {}
-        }
     } catch (eCap) {
-        csReleaseTempLayer(tmp);
+        global.csReleaseTempLayer(tmp);
         cap.reason = "capture_failed";
         return cap;
     }
     cap.layer = tmp;
     cap.owned = true;
-    cap.reason = copied ? "piledCopy" : "piledCopy";
+    cap.reason = copied ? "piledCopy" : "empty";
     return cap;
 }
 
-function csCaptureAvatarRegion() {
-    var cap = %[layer: void, owned: false, reason: "no_avatar"];
-    try {
-        if (typeof global.kag == "undefined" || kag.fore === void || kag.fore.base === void) return cap;
-        var base = kag.fore.base;
-        var bw = csLayerInt(base, "imageWidth", 0);
-        var bh = csLayerInt(base, "imageHeight", 0);
-        if (bw < 4) bw = csLayerInt(base, "width", 0);
-        if (bh < 4) bh = csLayerInt(base, "height", 0);
-        if (bw < 4 || bh < 4) return cap;
-        var w = 280; if (w > bw) w = bw;
-        var h = 280; if (h > bh) h = bh;
-        var tmp = csMakeTempLayer(w, h);
-        if (tmp === void) return cap;
-        var top = bh - h;
-        if (top < 0) top = 0;
-        csSafePiledCopy(tmp, 0, 0, base, 0, top, w, h);
-        csPiledChildren(tmp, base, 0, -top, 0);
-        cap.layer = tmp;
-        cap.owned = true;
-        cap.reason = "avatar_piledCopy";
-        return cap;
-    } catch (e) {
-        return cap;
-    }
-}
-
-function csSampleLayer(layer) {
+function csSampleLayer(layer, portraitCrop) {
     var result = %[ok: false, r: 200, g: 208, b: 220, reason: "none"];
     if (layer === void || layer === null) return result;
     var w = 0, h = 0;
     try { w = layer.imageWidth; } catch (e0) { try { w = layer.width; } catch (e1) { return result; } }
     try { h = layer.imageHeight; } catch (e2) { try { h = layer.height; } catch (e3) { return result; } }
     if (w < 4 || h < 4) { result.reason = "too_small"; return result; }
-    var stepX = int(w / 64); if (stepX < 1) stepX = 1;
-    var stepY = int(h / 64); if (stepY < 1) stepY = 1;
+    var stepX = int(w / 48); if (stepX < 1) stepX = 1;
+    var stepY = int(h / 48); if (stepY < 1) stepY = 1;
     var hairR = [], hairG = [], hairB = [], hairH = [], hairS = [], hairV = [];
     var skin = 0, counted = 0, dark = 0, light = 0, leftover = 0;
-    for (var y = 0; y < h; y += stepY) {
+    for (var y = 0; y < h * (portraitCrop ? 0.95 : 0.46); y += stepY) {
         if (y < 0 || y >= h) continue;
         for (var x = 0; x < w; x += stepX) {
             if (x < 0 || x >= w) continue;
             var pix = 0;
-            try { pix = csU32(layer.getMainPixel(x, y)); } catch (ePix) { continue; }
+            try { pix = global.csU32(layer.getMainPixel(x, y)); } catch (ePix) { continue; }
             var a = (pix >> 24) & 255;
+            if (a == 0) {
+                try { a = layer.getMaskPixel(x, y); } catch (eMask) {}
+            }
             if (a < 24) continue;
             var r = (pix >> 16) & 255;
             var g = (pix >> 8) & 255;
             var b = pix & 255;
             counted++;
-            var hsv = csRgbToHsv(r, g, b);
+            var hsv = global.csRgbToHsv(r, g, b);
             var hdeg = hsv[0] * 360.0;
             var s = hsv[1];
             var v = hsv[2];
             var lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
-            var isSkin = csIsSkin(r, g, b, hdeg, s, v);
+            var isSkin = global.csIsSkin(r, g, b, hdeg, s, v);
             if (isSkin) { skin++; continue; }
             leftover++;
             if (lum < 55 && s < 0.25) dark++;
@@ -562,12 +528,14 @@ function csSampleLayer(layer) {
             var nearWhite = (v > 0.93) && (s < 0.18);
             var lowSat = s < 0.18;
             if (nearBlack || nearWhite || lowSat) continue;
+            if (portraitCrop && y > h * 0.53) continue;
             hairR.add(r); hairG.add(g); hairB.add(b);
             hairH.add(hdeg); hairS.add(s); hairV.add(v);
         }
     }
     if (counted < 20) { result.reason = "transparent"; return result; }
     var skinRatio = skin / counted;
+    if (portraitCrop && skinRatio < 0.025) { result.reason = "no_visible_face"; return result; }
     if (hairR.count >= 24) {
         var bins = %[];
         for (var i = 0; i < hairH.count; i++) {
@@ -635,7 +603,7 @@ function csClassNames(obj) {
 }
 
 function csLooksLikeDialog(layer) {
-    var cls = csClassNames(layer);
+    var cls = global.csClassNames(layer);
     if (cls.indexOf("Dialog") >= 0) return true;
     var nm = "";
     try { nm = "" + layer.name; } catch (e) {}
@@ -646,7 +614,7 @@ function csLooksLikeDialog(layer) {
 function csCollectLayers(layer, out, depth) {
     if (layer === void || layer === null) return;
     if (depth > 8) return;
-    if (csLooksLikeDialog(layer)) return;
+    if (global.csLooksLikeDialog(layer)) return;
     out.add(layer);
     var kids = void;
     try { kids = layer.children; } catch (e2) { return; }
@@ -654,7 +622,7 @@ function csCollectLayers(layer, out, depth) {
     var n = 0;
     try { n = kids.count; } catch (e3) { return; }
     for (var i = 0; i < n; i++) {
-        try { csCollectLayers(kids[i], out, depth + 1); } catch (e4) {}
+        try { global.csCollectLayers(kids[i], out, depth + 1); } catch (e4) {}
     }
 }
 
@@ -665,22 +633,22 @@ function csLayerName(layer) {
 function csFindPortrait(speakerKey) {
     var found = void;
     var face = void;
-    if (typeof global.kag == "undefined" || kag === void) return void;
+
+    if (typeof global.kag == "undefined" || global.kag === void) return void;
     var bases = [];
-    try { if (kag.fore !== void && kag.fore.base !== void) bases.add(kag.fore.base); } catch (e) {}
-    try { if (kag.back !== void && kag.back.base !== void) bases.add(kag.back.base); } catch (e2) {}
+    try { if (global.kag.fore !== void && global.kag.fore.base !== void) bases.add(global.kag.fore.base); } catch (e) {}
+    try { if (global.kag.back !== void && global.kag.back.base !== void) bases.add(global.kag.back.base); } catch (e2) {}
     for (var b = 0; b < bases.count; b++) {
         var layers = [];
-        csCollectLayers(bases[b], layers, 0);
+        global.csCollectLayers(bases[b], layers, 0);
         for (var i = 0; i < layers.count; i++) {
             var layer = layers[i];
             try { if (!layer.visible) continue; } catch (eV) {}
-            var nm = csNormalize(csLayerName(layer));
-            var raw = csLayerName(layer);
+            var nm = global.csNormalize(global.csLayerName(layer));
+            if (b == 0 && global.csLayerName(layer) == "L[face]" &&
+                global.csLayerInt(layer, "opacity", 255) > 0) face = layer;
+
             if (speakerKey != "" && nm.indexOf(speakerKey) >= 0) found = layer;
-            if (raw.indexOf("face") >= 0 || raw.indexOf("Face") >= 0 || nm == "lface" || raw == "L[face]") {
-                try { if (layer.left < 400) face = layer; } catch (eL) { face = layer; }
-            }
         }
     }
     if (found !== void) return found;
@@ -689,13 +657,13 @@ function csFindPortrait(speakerKey) {
 
 function csOverrideColor(key) {
     try {
-        var ov = ChromaSub.cfg.colorOverrides;
+        var ov = global.ChromaSub.cfg.colorOverrides;
         if (ov === void || ov === null) return void;
         if (ov[key] !== void) return ov[key];
         var flat = [];
         flat.assign(ov);
         for (var i = 0; i < flat.count; i += 2) {
-            if (csNormalize(flat[i]) == key) return flat[i + 1];
+            if (global.csNormalize(flat[i]) == key) return flat[i + 1];
         }
     } catch (e) {}
     return void;
@@ -705,48 +673,40 @@ function csSamplePortrait(speakerKey) {
     var sample = %[ok: false, r: 200, g: 208, b: 220, reason: "none"];
     var cap = %[layer: void, owned: false, reason: "none"];
     try {
-        var layer = csFindPortrait(speakerKey);
+        var layer = global.csFindPortrait(speakerKey);
         if (layer !== void && layer !== null) {
-            cap = csCaptureLayer(layer);
-            if (cap.layer !== void && cap.layer !== null) sample = csSampleLayer(cap.layer);
+            cap = global.csCaptureLayer(layer, false);
+            if (cap.layer !== void && cap.layer !== null) sample = global.csSampleLayer(cap.layer, global.csLayerName(layer) == "L[face]");
+            if (!sample.ok && sample.reason == "transparent" && global.csLayerName(layer) != "L[face]") {
+                if (cap.owned) global.csReleaseTempLayer(cap.layer);
+                cap.owned = false;
+                cap = global.csCaptureLayer(layer, true);
+                if (cap.owned) sample = global.csSampleLayer(cap.layer, true);
+            }
             if (cap.owned) sample.reason = sample.reason + "+" + cap.reason;
         }
-        if ((!sample.ok && sample.reason.indexOf("black_hair") < 0 && sample.reason.indexOf("silver_hair") < 0) ||
-            sample.reason.indexOf("too_small") >= 0 || sample.reason.indexOf("none") >= 0 ||
-            sample.reason.indexOf("transparent") >= 0) {
-            var faceCap = csCaptureAvatarRegion();
-            try {
-                if (faceCap.layer !== void && faceCap.layer !== null) {
-                    var faceSample = csSampleLayer(faceCap.layer);
-                    if (faceSample.ok || faceSample.reason == "black_hair" || faceSample.reason == "silver_hair") {
-                        sample = faceSample;
-                        sample.reason = sample.reason + "+" + faceCap.reason;
-                    }
-                }
-            } catch (eFace) {}
-            if (faceCap.owned) csReleaseTempLayer(faceCap.layer);
-        }
+        if (layer === void) sample.reason = "no_matching_portrait";
     } catch (eS) {
         sample.reason = "sample_failed";
     }
-    if (cap.owned) csReleaseTempLayer(cap.layer);
+    if (cap.owned) global.csReleaseTempLayer(cap.layer);
     return sample;
 }
 
 function csPaletteForSpeaker(name) {
     var pal = %[hair: 0xD8D2C8, outline: 0x2A2724, glow: 0x8A847C, narration: true, reason: "narration"];
-    if (csIsBlank(name)) return pal;
-    var key = csNormalize(name);
-    if (ChromaSub.cache[key] !== void) return ChromaSub.cache[key];
-    var ov = csOverrideColor(key);
+    if (global.csIsBlank(name)) return pal;
+    var key = global.csNormalize(name);
+    if (global.ChromaSub.cache[key] !== void) return global.ChromaSub.cache[key];
+    var ov = global.csOverrideColor(key);
     var r, g, b;
     var reason = "fallback";
     if (ov !== void) {
-        var n = csHexToInt(ov);
+        var n = global.csHexToInt(ov);
         r = (n >> 16) & 255; g = (n >> 8) & 255; b = n & 255;
         reason = "override";
     } else {
-        var sample = csSamplePortrait(key);
+        var sample = global.csSamplePortrait(key);
         r = sample.r; g = sample.g; b = sample.b;
         reason = sample.reason;
         if (sample.reason.indexOf("black_hair") >= 0) { r = 0x2C; g = 0x2C; b = 0x32; reason = sample.reason; }
@@ -755,29 +715,30 @@ function csPaletteForSpeaker(name) {
             reason = "fallback:" + sample.reason;
         }
     }
-    var d = csDeriveOutlineGlow(r, g, b);
+    var d = global.csDeriveOutlineGlow(r, g, b);
     pal = %[
-        hair: csRgbToInt(r, g, b),
-        outline: csRgbToInt(d[0], d[1], d[2]),
-        glow: csRgbToInt(d[3], d[4], d[5]),
+        hair: global.csRgbToInt(r, g, b),
+        outline: global.csRgbToInt(d[0], d[1], d[2]),
+        glow: global.csRgbToInt(d[3], d[4], d[5]),
         narration: false,
         reason: reason
     ];
-    ChromaSub.cache[key] = pal;
+    if (reason.indexOf("fallback:") != 0) global.ChromaSub.cache[key] = pal;
     return pal;
 }
 
 function csApplyPalette(pal) {
-    ChromaSub.hairColor = pal.hair;
-    ChromaSub.outlineColor = pal.outline;
-    ChromaSub.glowColor = pal.glow;
-    ChromaSub.narration = pal.narration;
+    global.ChromaSub.hairColor = pal.hair;
+    global.ChromaSub.outlineColor = pal.outline;
+    global.ChromaSub.glowColor = pal.glow;
+    global.ChromaSub.narration = pal.narration;
 }
 
 function csSaveLayerState(layer, tag) {
     if (layer === void || layer === null) return;
-    if (ChromaSub.saved[tag] !== void) return;
-    var st = %[];
+    if (global.ChromaSub.saved[tag] !== void && global.ChromaSub.saved[tag].owner === layer) return;
+    var st = %[owner: layer, left:layer.left, top:layer.top];
+    try { st.fade=layer.chFadeEnabled; } catch (ef) {}
     try { st.chColor = layer.chColor; } catch (e) {}
     try { st.edge = layer.edge; } catch (e2) {}
     try { st.edgeColor = layer.edgeColor; } catch (e3) {}
@@ -788,12 +749,14 @@ function csSaveLayerState(layer, tag) {
     try { if (layer.font !== void) st.fontHeight = layer.font.height; } catch (e8) {}
     try { st.defaultFontSize = layer.defaultFontSize; } catch (e9) {}
     try { st.fontSize = layer.fontSize; } catch (e10) {}
-    ChromaSub.saved[tag] = st;
+    global.ChromaSub.saved[tag] = st;
 }
 
 function csRestoreLayerState(layer, tag) {
-    var st = ChromaSub.saved[tag];
-    if (layer === void || st === void) return;
+    var st = global.ChromaSub.saved[tag];
+    if (layer === void || st === void || st.owner !== layer) return;
+    if (tag.indexOf(".name")>=0) { layer.top=st.top; layer.left=st.left; }
+    try { if(st.fade !== void) layer.chFadeEnabled=st.fade; } catch (ef) {}
     try { if (st.chColor !== void) layer.chColor = st.chColor; } catch (e) {}
     try { if (st.edge !== void) layer.edge = st.edge; } catch (e2) {}
     try { if (st.edgeColor !== void) layer.edgeColor = st.edgeColor; } catch (e3) {}
@@ -808,20 +771,21 @@ function csRestoreLayerState(layer, tag) {
 
 function csScaleFont(layer, scale, tag) {
     if (layer === void || layer === null) return;
-    csSaveLayerState(layer, tag);
+    global.csSaveLayerState(layer, tag);
     var base = 0;
     try {
-        if (ChromaSub.saved[tag] !== void && ChromaSub.saved[tag].fontHeight !== void)
-            base = ChromaSub.saved[tag].fontHeight;
+        if (global.ChromaSub.saved[tag] !== void && global.ChromaSub.saved[tag].fontHeight !== void)
+            base = global.ChromaSub.saved[tag].fontHeight;
         else if (layer.font !== void) base = layer.font.height;
         else if (layer.fontSize !== void) base = layer.fontSize;
     } catch (e) {}
-    if (ChromaSub.cfg.fontSize > 0 && tag.indexOf("name") < 0) base = ChromaSub.cfg.fontSize;
+    if (global.ChromaSub.cfg.fontSize > 0 && tag.indexOf("name") < 0) base = global.ChromaSub.cfg.fontSize;
     if (base <= 0) return;
     var target = int(base * scale + 0.5);
+    if (global.ChromaSub.cfg.fontSize > 0 && tag.indexOf("name") < 0) target = base;
     try {
         var boxH = layer.height;
-        if (boxH > 0 && target * 3 > boxH * 0.90) {
+        if (tag.indexOf("msg") >= 0 && boxH > 0 && target * 3 > boxH * 0.90) {
             target = int(boxH * 0.90 / 3);
         }
     } catch (e2) {}
@@ -833,69 +797,224 @@ function csScaleFont(layer, scale, tag) {
 
 function csStyleTextLayer(layer, tag) {
     if (layer === void || layer === null) return;
-    if (csLooksLikeDialog(layer)) return;
-    csSaveLayerState(layer, tag);
-    var outline = ChromaSub.outlineColor;
-    var glow = ChromaSub.glowColor;
+    if (global.csLooksLikeDialog(layer)) return;
+    global.csSaveLayerState(layer, tag);
+    if (tag.indexOf(".msg") >= 0 && layer.width == 1920) {
+        try {
+            if (global.csDual()) layer.chFadeEnabled=false;
+            else if (global.ChromaSub.saved[tag].fade !== void) layer.chFadeEnabled=global.ChromaSub.saved[tag].fade;
+        } catch (ef) {}
+    }
+    var outline = global.ChromaSub.outlineColor;
+    var glow = global.ChromaSub.glowColor;
     try { layer.chColor = 0xFFFFFF; } catch (e) {}
     try { layer.edge = true; } catch (e2) {}
     try { layer.edgeColor = outline; } catch (e3) {}
-    try { layer.defaultEdge = true; } catch (e4) {}
-    try { layer.defaultEdgeColor = outline; } catch (e5) {}
+
+
     try { layer.shadow = false; } catch (e6) {}
     try { layer.shadowColor = glow; } catch (e7) {}
-    var extent = int(1 * ChromaSub.cfg.outlineStrength + 0.5);
+    var extent = int(1 * global.ChromaSub.cfg.outlineStrength + 0.5);
     if (extent < 1) extent = 1;
     if (extent > 3) extent = 3;
     try { layer.edgeExtent = extent; } catch (e8) {}
     try { layer.edgeEmphasis = 512; } catch (e9) {}
-    var scale = ChromaSub.cfg.subLangFontScale;
-    if (ChromaSub.cfg.mainLangFontScale > scale) {
-        // Keep a modest boost; bilingual patches may also expose these globals.
-        scale = (ChromaSub.cfg.mainLangFontScale + ChromaSub.cfg.subLangFontScale) / 2.0;
-    } else {
-        scale = ChromaSub.cfg.subLangFontScale;
-    }
-    csScaleFont(layer, scale, tag);
-    try {
-        if (typeof global.mainLangFontScale != "undefined") global.mainLangFontScale = ChromaSub.cfg.mainLangFontScale;
-        if (typeof global.subLangFontScale != "undefined") global.subLangFontScale = ChromaSub.cfg.subLangFontScale;
-    } catch (eG) {}
+    var scale = global.ChromaSub.cfg.mainLangFontScale;
+    try { if (layer.isSubLanguage) scale = global.ChromaSub.cfg.subLangFontScale; } catch (eSub) {}
+    global.csScaleFont(layer, scale, tag);
 }
 
 function csStyleNameLayer(layer, tag) {
     if (layer === void || layer === null) return;
-    csSaveLayerState(layer, tag);
+    global.csSaveLayerState(layer, tag);
+    if (global.csDual() && layer.width==792) { layer.top=29; layer.left=422; }
+    else { layer.top=global.ChromaSub.saved[tag].top; layer.left=global.ChromaSub.saved[tag].left; }
     try { layer.chColor = 0xFFFFFF; } catch (e) {}
     try { layer.edge = true; } catch (e2) {}
-    try { layer.edgeColor = ChromaSub.outlineColor; } catch (e3) {}
-    csScaleFont(layer, ChromaSub.cfg.speakerFontScale, tag);
+    try { layer.edgeColor = global.ChromaSub.outlineColor; } catch (e3) {}
+    global.csScaleFont(layer, global.ChromaSub.cfg.speakerFontScale, tag);
 }
 
 function csForwardDrawText(self, orig, x, y, text, color, opa, aa, sl, sc, sw, ox, oy) {
-    // Prefer the native class method so an instance override cannot recurse.
     try {
-        if (typeof Layer != "undefined" && Layer !== void && Layer.drawText !== void) {
-            return (Layer.drawText incontextof self)(x, y, text, color, opa, aa, sl, sc, sw, ox, oy);
+        return orig(x, y, text, color, opa, aa, sl, sc, sw, ox, oy);
+    } catch (eFont) {
+        if (!self.__csReported) global.csLog("font fallback " + eFont.message);
+        return (global.Layer.drawText incontextof self)(x, y, text, color, opa, aa, sl, sc, sw, ox, oy);
+    }
+}
+
+// Limelight emits interleaved glyphs on one 1920-wide text layer.
+// Keep the game's source coordinates for language separation and deduplication.
+function csDual() {
+    try {
+        var sub = global.kag.subLanguageType;
+        return (sub === 0 && global.kag.languageType > 0) ||
+               (global.kag.languageType === 0 && sub > 0);
+    } catch (e) { return false; }
+}
+
+function csDualColor() {
+    var c = global.ChromaSub.outlineColor;
+    if (c == 0x3A3F4A || c == 0x2A2724) return 0x883936;
+    return c;
+}
+
+function csBadge(layer, name) {
+    var f=layer.font;
+    var face=f.face, bold=f.bold, h=f.height;
+    try {
+        f.face="微软雅黑"; f.height=int(32*global.ChromaSub.cfg.speakerFontScale); f.bold=true;
+        var w=f.getTextWidth(name)+38;
+        layer.fillRect(0,0,w,51,0xBA000000 | global.csDualColor());
+        layer.fillRect(0,0,6,51,0xFFE8A8AA);
+        (global.Layer.drawText incontextof layer)(18,4,name,0xFFFFFF,255,true,0,0,0,0,0);
+    } catch (e) {
+        f.face=face; f.bold=bold; f.height=h; throw e;
+    }
+    f.face=face; f.bold=bold; f.height=h;
+}
+
+function csDualLine(layer, str, y, size, edge, col, chinese) {
+    if (str == "") return;
+    var oldFace=layer.font.face, oldBold=layer.font.bold;
+    var draw = global.Layer.drawText incontextof layer;
+    try {
+        layer.font.face=chinese ? "微软雅黑" : "Yu Gothic";
+        layer.font.bold=true;
+        layer.font.height=size;
+        var d=int(edge*0.72+0.5);
+        for(var dx=-1;dx<=1;dx++) for(var dy=-1;dy<=1;dy++) {
+            if(dx==0 && dy==0) continue;
+            var off=(dx!=0 && dy!=0)?d:edge;
+            draw(423+dx*off,y+dy*off,str,col,255,true,0,0,0,0,0);
         }
-    } catch (eNative) {}
-    return (orig incontextof self)(x, y, text, color, opa, aa, sl, sc, sw, ox, oy);
+        draw(423,y,str,0xFFFFFF,255,true,0,0,0,0,0);
+    } catch (eDraw) {
+        layer.font.face=oldFace; layer.font.bold=oldBold; throw eDraw;
+    }
+    layer.font.face=oldFace; layer.font.bold=oldBold;
+}
+
+function csDualPaint(layer) {
+    var rows = layer.__csRows;
+    var cn = "", jp = "";
+    // Both first rows start at the left margin; wrapped rows are indented.
+    var split = 1;
+    for (var b=1;b<rows.count;b++) {
+        if (rows[b].chars.count>0 && rows[b].offset<7) { split=b; break; }
+    }
+    for (var r = 0; r < rows.count; r++) {
+        var row = rows[r];
+        var str = "";
+        for(var n=0;n<row.chars.count;n++) if(row.chars[n] !== void) str += row.chars[n];
+        if ((r < split) == (global.kag.languageType > 0)) cn += str;
+        else jp += str;
+    }
+    var cfg = global.ChromaSub.cfg;
+    var c=global.csDualColor();
+    var edge = int(2 * cfg.outlineStrength + 0.5);
+    var h = layer.font.height;
+    var zh = cfg.fontSize > 0 ? cfg.fontSize : int(39*cfg.mainLangFontScale+0.5);
+    var ja = int(26*cfg.subLangFontScale+0.5);
+    zh = global.csClamp(zh,34,48);
+    ja = global.csClamp(ja,26,34);
+    var cw = int(1350/zh), jw = int(1350/ja);
+    var nc = int((cn.length+cw-1)/cw), nj = int((jp.length+jw-1)/jw);
+    while (nc*(zh+8)+nj*(ja+7)>194 && zh>22) {
+        zh--; if(ja>20) ja--;
+        cw=int(1350/zh); jw=int(1350/ja);
+        nc=int((cn.length+cw-1)/cw); nj=int((jp.length+jw-1)/jw);
+    }
+    var y=88;
+    layer.fillRect(395,75,1460,224,0);
+    try {
+        for(var lang=0;lang<2;lang++) {
+            var line=lang==0 ? jp : cn;
+            var size=lang==0 ? ja : zh;
+            var limit=lang==0 ? jw : cw;
+            var stroke=lang==0 ? 2 : edge;
+            var pos=0;
+            while(pos<line.length) {
+                var end=pos+limit;
+                if(end>line.length) end=line.length;
+                if(end<line.length && line.length-end<4) end=line.length-4;
+                while(end>pos+1 && end<line.length &&
+                      ("。！？、，；：」』）》】…!?.,、".indexOf(line.charAt(end))>=0 ||
+                       "「『（【《".indexOf(line.charAt(end-1))>=0)) end--;
+                global.csDualLine(layer,line.substring(pos,end),y,size,stroke,c,lang==1);
+                pos=end;
+                y+=size+(lang==0 ? 7 : 8);
+            }
+        }
+    } catch (e) { layer.font.height=h; throw e; }
+    layer.font.height=h;
+}
+
+function csDualGlyph(layer,x,y,text,color) {
+    if (global.csColorLum(color)<140) return;
+    if (layer.__csSerial != global.ChromaSub.serial) {
+        layer.__csSerial = global.ChromaSub.serial;
+        layer.__csStart = global.System.getTickCount();
+        layer.__csProgress = 0;
+        layer.__csRows = [];
+    }
+    var rows=layer.__csRows;
+    var r=int((y-135)/35.6+0.5);
+    if(r<0 || r>6) return;
+    while(rows.count<=r) rows.add(%[offset:0,chars:[]]);
+    var row=rows[r];
+    if(row.chars.count==0) row.offset=x-468;
+    var ix=int((x-468-row.offset)/26+0.5);
+    if(ix<0 || ix>100) return;
+    if (ix>0 && ix<row.chars.count && row.chars[ix]===text) return;
+    row.chars[ix]=text;
+    global.csDualPaint(layer);
+    // Keep timing diagnostics bounded; never log dialogue text.
+    if (r==0 && ix>=layer.__csProgress && layer.__csProgress<16) {
+        layer.__csProgress=ix+8;
+        global.csLog("dual paint chars="+(ix+1)+" elapsed="+(global.System.getTickCount()-layer.__csStart)+"ms");
+    }
+    if(ix==0 && !layer.__csReported) { global.csLog("dual draw "+layer.__chromasubDrawTag); layer.__csReported=true; }
 }
 
 function csWrapDrawText(layer, tag) {
     if (layer === void || layer === null) return;
     try {
-        if (layer.__chromasubDrawWrapped) return;
+        if (typeof layer.__chromasubDrawWrapped != "undefined" && layer.__chromasubDrawWrapped) return;
         var orig = layer.drawText;
         if (orig === void) return;
+        layer.__csSerial = -1;
+        if (typeof layer.__csRows == "undefined") layer.__csRows = [];
+        if (global.ChromaSub.enabled && tag.indexOf(".text")>=0 && layer.__csRows.count>0 && global.csDual()) {
+            try { global.csDualPaint(layer); } catch (ePaint) {global.csLog(ePaint.message);}
+        }
+        layer.__csReported = false;
+        layer.__chromasubInDraw = false;
         layer.__chromasubOrigDrawText = orig;
         layer.drawText = function(x, y, text, color, opa, aa, sl, sc, sw, ox, oy) {
             var self = this;
-            if (self === void || self === null) self = layer;
+            var orig = self.__chromasubOrigDrawText;
+            if (global.ChromaSub.enabled && self.__chromasubDrawTag.indexOf(".name")>=0 &&
+                global.csDual() && global.ChromaSub.currentSpeaker!="") {
+                try {
+                    global.csBadge(self,global.ChromaSub.currentSpeaker);
+                    return;
+                } catch (eb) { if(!self.__csReported) global.csLog("badge "+eb.message); }
+            }
+            if (global.ChromaSub.enabled && self.__chromasubDrawTag.indexOf(".text") >= 0 && self.width == 1920 && global.csDual()) {
+                try {
+                    global.csDualGlyph(self,x,y,text,color);
+                    return;
+                } catch (ed) {
+                    global.csLog("dual failed "+ed.message);
+                    self.__csReported=true;
+                }
+            }
             var ret = void;
             try {
                 if (self.__chromasubInDraw) {
-                    return (orig incontextof self)(x, y, text, color, opa, aa, sl, sc, sw, ox, oy);
+                    return orig(x, y, text, color, opa, aa, sl, sc, sw, ox, oy);
                 }
             } catch (eRe) {}
             try { self.__chromasubInDraw = true; } catch (eIn) {}
@@ -907,55 +1026,59 @@ function csWrapDrawText(layer, tag) {
                 if (sw === void) sw = 0;
                 if (ox === void) ox = 0;
                 if (oy === void) oy = 0;
-                if (!ChromaSub.enabled) {
-                    ret = csForwardDrawText(self, orig, x, y, text, color, opa, aa, sl, sc, sw, ox, oy);
+                if (!global.ChromaSub.enabled) {
+                    ret = global.csForwardDrawText(self, orig, x, y, text, color, opa, aa, sl, sc, sw, ox, oy);
                 } else {
                     var lum = 255.0;
-                    try { lum = csColorLum(color); } catch (eL) {}
+                    try { lum = global.csColorLum(color); } catch (eL) {}
                     var shadowPass = (lum < 140.0);
                     var drew = false;
                     if (shadowPass) {
                         try {
                             var glowW = 1;
-                            if (ChromaSub.cfg.glowStrength >= 0.55) glowW = 2;
-                            var glowLevel = int(40 + 90 * ChromaSub.cfg.glowStrength);
-                            if (ChromaSub.cfg.glowStrength > 0.01) {
-                                csForwardDrawText(self, orig, x, y, text, ChromaSub.glowColor, opa, aa,
-                                    glowLevel, ChromaSub.glowColor, glowW, 0, 0);
+                            if (global.ChromaSub.cfg.glowStrength >= 0.55) glowW = 2;
+                            var glowLevel = int(40 + 90 * global.ChromaSub.cfg.glowStrength);
+                            if (global.ChromaSub.cfg.glowStrength > 0.01) {
+                                global.csForwardDrawText(self, orig, x, y, text, global.ChromaSub.glowColor, opa, aa,
+                                    glowLevel, global.ChromaSub.glowColor, glowW, 0, 0);
                             }
-                            var edgeW = sw;
+                            var edgeW = int(global.ChromaSub.cfg.outlineStrength + 0.5);
                             if (edgeW === void || edgeW < 1) edgeW = 1;
-                            ret = csForwardDrawText(self, orig, x, y, text, ChromaSub.outlineColor, opa, aa,
-                                512, ChromaSub.outlineColor, edgeW, ox, oy);
+                            ret = global.csForwardDrawText(self, orig, x, y, text, global.ChromaSub.outlineColor, opa, aa,
+                                512, global.ChromaSub.outlineColor, edgeW, ox, oy);
                             drew = true;
                         } catch (eShadow) {}
                     }
                     if (!drew) {
                         try {
-                            if (ChromaSub.cfg.glowStrength > 0.01) {
-                                var glowLevel2 = int(40 + 90 * ChromaSub.cfg.glowStrength);
+                            if (global.ChromaSub.cfg.glowStrength > 0.01) {
+                                var glowLevel2 = int(40 + 90 * global.ChromaSub.cfg.glowStrength);
                                 var glowWidth = 1;
-                                if (ChromaSub.cfg.glowStrength >= 0.55) glowWidth = 2;
-                                csForwardDrawText(self, orig, x, y, text, ChromaSub.glowColor, opa, aa,
-                                    glowLevel2, ChromaSub.glowColor, glowWidth, 0, 0);
+                                if (global.ChromaSub.cfg.glowStrength >= 0.55) glowWidth = 2;
+                                global.csForwardDrawText(self, orig, x, y, text, global.ChromaSub.glowColor, opa, aa,
+                                    glowLevel2, global.ChromaSub.glowColor, glowWidth, 0, 0);
                             }
                         } catch (eGlow) {}
                         try {
-                            var edgeWidth = sw;
+                            var edgeWidth = int(global.ChromaSub.cfg.outlineStrength + 0.5);
                             if (edgeWidth === void || edgeWidth < 1) edgeWidth = 1;
-                            ret = csForwardDrawText(self, orig, x, y, text, 0xFFFFFF, opa, aa,
-                                512, ChromaSub.outlineColor, edgeWidth, ox, oy);
+                            ret = global.csForwardDrawText(self, orig, x, y, text, 0xFFFFFF, opa, aa,
+                                512, global.ChromaSub.outlineColor, edgeWidth, ox, oy);
                         } catch (eDraw) {
-                            ret = csForwardDrawText(self, orig, x, y, text, color, opa, aa, sl, sc, sw, ox, oy);
+                            ret = global.csForwardDrawText(self, orig, x, y, text, color, opa, aa, sl, sc, sw, ox, oy);
                         }
                     }
                 }
             } catch (eAll) {
-                try { ret = (orig incontextof self)(x, y, text, color, opa, aa, sl, sc, sw, ox, oy); } catch (eOrig) {}
+                try { ret = global.csForwardDrawText(self, orig, x, y, text, color, opa, aa, sl, sc, sw, ox, oy); } catch (eOrig) { self.__chromasubInDraw = false; throw eOrig; }
             }
             try { self.__chromasubInDraw = false; } catch (eOut) {}
+            if (!self.__csReported && global.ChromaSub.enabled) {
+                self.__csReported = true;
+                global.csLog("draw " + self.__chromasubDrawTag);
+            }
             return ret;
-        };
+        } incontextof layer;
         layer.__chromasubDrawWrapped = true;
         try { layer.__chromasubDrawTag = tag; } catch (eT) {}
     } catch (e) {}
@@ -971,61 +1094,82 @@ function csUnwrapDrawText(layer) {
     } catch (e) {}
 }
 
+// Limelight still allocates small glyph sprites with chFadeEnabled=false.
+// Zero only the glyph fade duration. The scenario's character wait stays intact.
+function csBindStream(ml) {
+    if (typeof ml.calcChFadeTime == "undefined" || ml.calcChFadeTime === void) return;
+    if (typeof ml.__csFadeTime != "undefined" && ml.__csFadeTime !== void) return;
+    ml.__csFadeTime = ml.calcChFadeTime;
+    ml.calcChFadeTime = function() {
+        try {
+            if (global.ChromaSub.enabled && global.csDual() && this.textLayer.width == 1920 &&
+                this.textLayer.__chromasubDrawWrapped) return 0;
+        } catch (eMissingLayer) {}
+        return (this.__csFadeTime incontextof this)(...);
+    } incontextof ml;
+}
+
+function csUnbindStream(ml) {
+    if (typeof ml.__csFadeTime != "undefined" && ml.__csFadeTime !== void) {
+        ml.calcChFadeTime = ml.__csFadeTime;
+        ml.__csFadeTime = void;
+    }
+}
+
 function csHookMessageLayer(ml, pageTag) {
     if (ml === void || ml === null) return;
-    if (csLooksLikeDialog(ml)) return;
-    var cls = csClassNames(ml);
+    if (global.csLooksLikeDialog(ml)) return;
+    try { if (global.ChromaSub.enabled) global.csBindStream(ml); } catch (eBind) { global.csLog("stream setup failed: "+eBind.message); }
     // Standard KAG uses MessageLayer; still accept generic layers that expose processCh.
     try {
-        if (ml.processCh !== void && !ml.__chromasubProcessWrapped) {
+        if (ml.processCh !== void && (typeof ml.__chromasubProcessWrapped == "undefined" || !ml.__chromasubProcessWrapped)) {
             var orig = ml.processCh;
             ml.__chromasubOrigProcessCh = orig;
+            ml.__csPage = pageTag;
             ml.processCh = function(ch) {
+                var ml = this;
+                var pageTag = ml.__csPage;
                 try {
-                    if (ChromaSub.enabled) {
-                        csHookMessageLayer(ml, pageTag);
-                        try { if (ml.textLayer !== void) csStyleTextLayer(ml.textLayer, pageTag + ".text"); } catch (eTx) {}
-                        try { if (ml.nameLayer !== void) csStyleNameLayer(ml.nameLayer, pageTag + ".name"); } catch (eNm) {}
-                        try { if (ml.lineLayer !== void) csStyleTextLayer(ml.lineLayer, pageTag + ".line"); } catch (eLn) {}
-                        csStyleTextLayer(ml, pageTag + ".msg");
+                    if (global.ChromaSub.enabled) {
+                        global.csHookMessageLayer(ml, pageTag);
+                        try { if (ml.textLayer !== void) global.csStyleTextLayer(ml.textLayer, pageTag + ".text"); } catch (eTx) {}
+                        try { if (ml.nameLayer !== void) global.csStyleNameLayer(ml.nameLayer, pageTag + ".name"); } catch (eNm) {}
+                        try { if (ml.lineLayer !== void) global.csStyleTextLayer(ml.lineLayer, pageTag + ".line"); } catch (eLn) {}
+                        global.csStyleTextLayer(ml, pageTag + ".msg");
                     }
                 } catch (eHook) {}
-                try {
-                    return (orig incontextof ml)(ch);
-                } catch (eOrig) {
-                    return false;
-                }
-            };
+                return (ml.__chromasubOrigProcessCh incontextof ml)(...);
+            } incontextof ml;
             ml.__chromasubProcessWrapped = true;
         }
     } catch (e) {}
-    try { if (ml.textLayer !== void) csWrapDrawText(ml.textLayer, pageTag + ".text"); } catch (eTx2) {}
-    try { if (ml.nameLayer !== void) csWrapDrawText(ml.nameLayer, pageTag + ".name"); } catch (eN) {}
-    try { if (ml.lineLayer !== void) csWrapDrawText(ml.lineLayer, pageTag + ".line"); } catch (eT) {}
-    try { csWrapDrawText(ml, pageTag + ".self"); } catch (eS) {}
+    try { if (ml.textLayer !== void) global.csWrapDrawText(ml.textLayer, pageTag + ".text"); } catch (eTx2) {}
+    try { if (ml.nameLayer !== void) global.csWrapDrawText(ml.nameLayer, pageTag + ".name"); } catch (eN) {}
+    try { if (ml.lineLayer !== void) global.csWrapDrawText(ml.lineLayer, pageTag + ".line"); } catch (eT) {}
+    try { global.csWrapDrawText(ml, pageTag + ".self"); } catch (eS) {}
 }
 
 function csEachMessage0(cb) {
-    if (typeof global.kag == "undefined" || kag === void) return;
+    if (typeof global.kag == "undefined" || global.kag === void) return;
     try {
-        if (kag.fore !== void && kag.fore.messages !== void && kag.fore.messages.count > 0)
-            cb(kag.fore.messages[0], "fore");
+        if (global.kag.fore !== void && global.kag.fore.messages !== void && global.kag.fore.messages.count > 0)
+            cb(global.kag.fore.messages[0], "fore");
     } catch (e) {}
     try {
-        if (kag.back !== void && kag.back.messages !== void && kag.back.messages.count > 0)
-            cb(kag.back.messages[0], "back");
+        if (global.kag.back !== void && global.kag.back.messages !== void && global.kag.back.messages.count > 0)
+            cb(global.kag.back.messages[0], "back");
     } catch (e2) {}
 }
 
 function csApplyCurrentStyles() {
-    if (!ChromaSub.enabled) return;
-    csEachMessage0(function(ml, tag) {
+    if (!global.ChromaSub.enabled) return;
+    global.csEachMessage0(function(ml, tag) {
         try {
-            csHookMessageLayer(ml, tag);
-            csStyleTextLayer(ml, tag + ".msg");
-            try { if (ml.nameLayer !== void) csStyleNameLayer(ml.nameLayer, tag + ".name"); } catch (eN) {}
-            try { if (ml.textLayer !== void) csStyleTextLayer(ml.textLayer, tag + ".text"); } catch (eT) {}
-            try { if (ml.lineLayer !== void) csStyleTextLayer(ml.lineLayer, tag + ".line"); } catch (eL) {}
+            global.csHookMessageLayer(ml, tag);
+            global.csStyleTextLayer(ml, tag + ".msg");
+            try { if (ml.nameLayer !== void) global.csStyleNameLayer(ml.nameLayer, tag + ".name"); } catch (eN) {}
+            try { if (ml.textLayer !== void) global.csStyleTextLayer(ml.textLayer, tag + ".text"); } catch (eT) {}
+            try { if (ml.lineLayer !== void) global.csStyleTextLayer(ml.lineLayer, tag + ".line"); } catch (eL) {}
         } catch (e) {}
     });
 }
@@ -1033,121 +1177,120 @@ function csApplyCurrentStyles() {
 function csOnSpeaker(name) {
     try {
         var pal;
-        if (csIsBlank(name)) {
-            ChromaSub.currentSpeaker = "";
-            ChromaSub.currentKey = "";
+        if (global.csIsBlank(name)) {
+            global.ChromaSub.currentSpeaker = "";
+            global.ChromaSub.currentKey = "";
             pal = %[hair: 0xD8D2C8, outline: 0x2A2724, glow: 0x8A847C, narration: true, reason: "narration"];
-            csApplyPalette(pal);
-            csLog("drawName speaker=\"\" key=\"\" narration=true");
-            csLog("palette speaker=\"\" hair=#D8D2C8 outline=#2A2724 glow=#8A847C reason=narration");
+            global.csApplyPalette(pal);
+            global.csLog("drawName speaker=\"\" key=\"\" narration=true");
+            global.csLog("palette speaker=\"\" hair=#D8D2C8 outline=#2A2724 glow=#8A847C reason=narration");
         } else {
-            ChromaSub.currentSpeaker = "" + name;
-            ChromaSub.currentKey = csNormalize(name);
-            pal = csPaletteForSpeaker(name);
-            csApplyPalette(pal);
-            csLog("drawName speaker=\"" + ChromaSub.currentSpeaker + "\" key=\"" + ChromaSub.currentKey + "\" narration=false");
+            global.ChromaSub.currentSpeaker = "" + name;
+            global.ChromaSub.currentKey = global.csNormalize(name);
+            pal = global.csPaletteForSpeaker(name);
+            global.csApplyPalette(pal);
+            global.csLog("drawName speaker=\"" + global.ChromaSub.currentSpeaker + "\" key=\"" + global.ChromaSub.currentKey + "\" narration=false");
             var reason = "sampled";
             try { if (pal.reason !== void) reason = "" + pal.reason; } catch (eR) {}
-            csLog("palette speaker=\"" + ChromaSub.currentSpeaker + "\" hair=" + csIntToHex(pal.hair) +
-                " outline=" + csIntToHex(pal.outline) + " glow=" + csIntToHex(pal.glow) +
+            global.csLog("palette speaker=\"" + global.ChromaSub.currentSpeaker + "\" hair=" + global.csIntToHex(pal.hair) +
+                " outline=" + global.csIntToHex(pal.outline) + " glow=" + global.csIntToHex(pal.glow) +
                 " reason=" + reason);
         }
-        csApplyCurrentStyles();
+        global.csApplyCurrentStyles();
     } catch (e) {
-        csLog("onSpeaker failed: " + e.message);
+        global.csLog("onSpeaker failed: " + e.message);
     }
 }
 
-ChromaSub.reload = function(cfg) {
+global.ChromaSub.reload = function(cfg) {
     try {
         if (cfg !== void && cfg !== null) {
-            try { if (cfg.enabled !== void) ChromaSub.cfg.enabled = cfg.enabled; } catch (e1) {}
-            try { if (cfg.outlineStrength !== void) ChromaSub.cfg.outlineStrength = cfg.outlineStrength; } catch (e2) {}
-            try { if (cfg.glowStrength !== void) ChromaSub.cfg.glowStrength = cfg.glowStrength; } catch (e3) {}
-            try { if (cfg.fontSize !== void) ChromaSub.cfg.fontSize = cfg.fontSize; } catch (e4) {}
-            try { if (cfg.mainLangFontScale !== void) ChromaSub.cfg.mainLangFontScale = cfg.mainLangFontScale; } catch (e5) {}
-            try { if (cfg.subLangFontScale !== void) ChromaSub.cfg.subLangFontScale = cfg.subLangFontScale; } catch (e6) {}
-            try { if (cfg.speakerFontScale !== void) ChromaSub.cfg.speakerFontScale = cfg.speakerFontScale; } catch (e7) {}
-            try { if (cfg.colorOverrides !== void) ChromaSub.cfg.colorOverrides = cfg.colorOverrides; } catch (e8) {}
+            try { if (cfg.enabled !== void) global.ChromaSub.cfg.enabled = cfg.enabled; } catch (e1) {}
+            try { if (cfg.outlineStrength !== void) global.ChromaSub.cfg.outlineStrength = cfg.outlineStrength; } catch (e2) {}
+            try { if (cfg.glowStrength !== void) global.ChromaSub.cfg.glowStrength = cfg.glowStrength; } catch (e3) {}
+            try { if (cfg.fontSize !== void) global.ChromaSub.cfg.fontSize = cfg.fontSize; } catch (e4) {}
+            try { if (cfg.mainLangFontScale !== void) global.ChromaSub.cfg.mainLangFontScale = cfg.mainLangFontScale; } catch (e5) {}
+            try { if (cfg.subLangFontScale !== void) global.ChromaSub.cfg.subLangFontScale = cfg.subLangFontScale; } catch (e6) {}
+            try { if (cfg.speakerFontScale !== void) global.ChromaSub.cfg.speakerFontScale = cfg.speakerFontScale; } catch (e7) {}
+            try { if (cfg.colorOverrides !== void) global.ChromaSub.cfg.colorOverrides = cfg.colorOverrides; } catch (e8) {}
         }
-        ChromaSub.enabled = ChromaSub.cfg.enabled ? true : false;
-        ChromaSub.cache = %[];
-        try {
-            if (!ChromaSub.installed) ChromaSub.install();
-            else {
-                csEachMessage0(function(ml, tag) {
-                    try { csHookMessageLayer(ml, tag); } catch (eH) {}
-                });
-            }
-        } catch (eInst) {}
-        if (ChromaSub.enabled) csOnSpeaker(ChromaSub.currentSpeaker);
-        else ChromaSub.restoreStyles();
-        csLog("reload complete enabled=" + ChromaSub.enabled);
+        global.ChromaSub.enabled = global.ChromaSub.cfg.enabled ? true : false;
+        global.ChromaSub.cache = %[];
+        global.ChromaSub.install();
+        if (!global.ChromaSub.installed) return;
+        if (!global.ChromaSub.enabled) global.ChromaSub.restoreStyles();
+        global.csLog("reload complete enabled=" + global.ChromaSub.enabled);
     } catch (e) {
-        csLog("reload failed: " + e.message);
+        global.csLog("reload failed: " + e.message + " " + e.trace);
     }
 };
 
-ChromaSub.restoreStyles = function() {
+global.ChromaSub.restoreStyles = function() {
     try {
-        csEachMessage0(function(ml, tag) {
-            try { csRestoreLayerState(ml, tag + ".msg"); } catch (e) {}
-            try { if (ml.nameLayer !== void) csRestoreLayerState(ml.nameLayer, tag + ".name"); } catch (e2) {}
-            try { if (ml.textLayer !== void) csRestoreLayerState(ml.textLayer, tag + ".text"); } catch (e3) {}
-            try { csUnwrapDrawText(ml); } catch (e4) {}
-            try { if (ml.nameLayer !== void) csUnwrapDrawText(ml.nameLayer); } catch (e5) {}
-            try { if (ml.lineLayer !== void) csUnwrapDrawText(ml.lineLayer); } catch (e6) {}
-            try { if (ml.textLayer !== void) csUnwrapDrawText(ml.textLayer); } catch (e7) {}
+        global.csEachMessage0(function(ml, tag) {
+            try { global.csUnbindStream(ml); } catch (eStream) { global.csLog("stream restore failed: "+eStream.message); }
+            try { global.csRestoreLayerState(ml, tag + ".msg"); } catch (e) {}
+            try { if (ml.nameLayer !== void) global.csRestoreLayerState(ml.nameLayer, tag + ".name"); } catch (e2) {}
+            try { if (ml.textLayer !== void) global.csRestoreLayerState(ml.textLayer, tag + ".text"); } catch (e3) {}
+            try { global.csRestoreLayerState(ml.lineLayer, tag + ".line"); } catch (eLine) {}
+            try { global.csUnwrapDrawText(ml); } catch (e4) {}
+            try { if (ml.nameLayer !== void) global.csUnwrapDrawText(ml.nameLayer); } catch (e5) {}
+            try { if (ml.lineLayer !== void) global.csUnwrapDrawText(ml.lineLayer); } catch (e6) {}
+            try { if (ml.textLayer !== void) global.csUnwrapDrawText(ml.textLayer); } catch (e7) {}
         });
     } catch (e) {}
 };
 
-ChromaSub.install = function() {
+global.ChromaSub.install = function() {
+    global.ChromaSub.installed = false;
     try {
-        if (typeof global.kag == "undefined" || kag === void) {
-            csLog("kag is not ready");
+        if (typeof global.kag == "undefined" || global.kag === void) {
+            global.csLog("global.kag is not ready");
             return;
         }
-        if (kag.__chromasubOrigDrawName === void && kag.drawName !== void) {
-            var origDrawName = kag.drawName;
-            kag.__chromasubOrigDrawName = origDrawName;
-            kag.drawName = function(name, elm) {
-                try { csOnSpeaker(name); } catch (eSp) {}
+        if ((typeof global.kag.__chromasubOrigDrawName == "undefined" || global.kag.__chromasubOrigDrawName === void) && global.kag.drawName !== void) {
+            var origDrawName = global.kag.drawName;
+            global.kag.__chromasubOrigDrawName = origDrawName;
+            global.kag.drawName = function(name, elm) {
+                global.ChromaSub.serial++;
+                if (global.ChromaSub.enabled) global.csOnSpeaker(name);
                 var ret = void;
                 try {
-                    ret = (origDrawName incontextof kag)(name, elm);
+                    ret = (global.kag.__chromasubOrigDrawName incontextof global.kag)(...);
                 } catch (eOrig) {
                     throw eOrig;
                 }
                 try {
-                    if (ChromaSub.enabled) {
-                        csEachMessage0(function(ml, tag) {
-                            try { if (ml.nameLayer !== void) csStyleNameLayer(ml.nameLayer, tag + ".name"); } catch (eN) {}
+                    if (global.ChromaSub.enabled) {
+                        global.csEachMessage0(function(ml, tag) {
+                            try { if (ml.nameLayer !== void) global.csStyleNameLayer(ml.nameLayer, tag + ".name"); } catch (eN) {}
                         });
                     }
                 } catch (eAfter) {}
                 return ret;
             };
         }
-        csEachMessage0(function(ml, tag) {
-            try { csHookMessageLayer(ml, tag); } catch (eH) {}
+        global.csEachMessage0(function(ml, tag) {
+            try { global.csHookMessageLayer(ml, tag); } catch (eH) {}
         });
-        ChromaSub.installed = true;
-        csOnSpeaker(ChromaSub.currentSpeaker);
-        csLog("runtime installed");
+        if (!global.kag.fore.messages[0].textLayer.__chromasubDrawWrapped)
+            throw new Exception("fore.messages[0].textLayer unavailable");
+        global.ChromaSub.installed = true;
+        if (global.ChromaSub.enabled) global.csOnSpeaker(global.ChromaSub.currentSpeaker);
+        global.csLog("runtime installed");
     } catch (e) {
-        csLog("install failed: " + e.message);
+        global.csLog("install failed: " + e.message + " " + e.trace);
     }
 };
 
-ChromaSub.shutdown = function() {
+global.ChromaSub.shutdown = function() {
     try {
-        ChromaSub.enabled = false;
-        if (typeof global.kag != "undefined" && kag !== void && kag.__chromasubOrigDrawName !== void) {
-            kag.drawName = kag.__chromasubOrigDrawName;
-            kag.__chromasubOrigDrawName = void;
+        global.ChromaSub.enabled = false;
+        if (typeof global.kag != "undefined" && global.kag !== void && global.kag.__chromasubOrigDrawName !== void) {
+            global.kag.drawName = global.kag.__chromasubOrigDrawName;
+            global.kag.__chromasubOrigDrawName = void;
         }
-        csEachMessage0(function(ml, tag) {
+        global.csEachMessage0(function(ml, tag) {
             try {
                 if (ml.__chromasubOrigProcessCh !== void) {
                     ml.processCh = ml.__chromasubOrigProcessCh;
@@ -1155,21 +1298,27 @@ ChromaSub.shutdown = function() {
                 }
             } catch (e) {}
         });
-        ChromaSub.restoreStyles();
-        ChromaSub.installed = false;
-        csLog("runtime shutdown");
+        global.ChromaSub.restoreStyles();
+        global.ChromaSub.installed = false;
+        global.csLog("runtime shutdown");
     } catch (e) {
-        csLog("shutdown failed: " + e.message);
+        global.csLog("shutdown failed: " + e.message);
     }
 };
 
 try {
     if (typeof global.__ChromaSubBoot != "undefined" && global.__ChromaSubBoot !== void) {
-        ChromaSub.reload(global.__ChromaSubBoot);
-    }
-    ChromaSub.install();
+        global.ChromaSub.reload(global.__ChromaSubBoot);
+    } else global.ChromaSub.install();
 } catch (eBoot) {
-    csLog("boot failed: " + eBoot.message);
+    global.csLog("boot failed: " + eBoot.message);
 }
 
 }  // end first-install guard
+
+try {
+    if (global.ChromaSub.installed) {
+        var receipt = ["ready"];
+        receipt.save(global.__ChromaSubLogStorage + ".ready", "u");
+    }
+} catch (eReceipt) { Debug.message("ChromaSub status: " + eReceipt.message); }
