@@ -7,7 +7,7 @@ from PySide6.QtGui import (
     QColor,
     QFont,
     QFontMetrics,
-    QLinearGradient,
+    QImage,
     QPainter,
     QPainterPath,
     QPen,
@@ -26,7 +26,9 @@ STROKE_INSET = 12
 AVATAR_LEFT_INSET_RATIO = 0.19
 GRADIENT_MASK_RGB = (0x10, 0x1C, 0x3E)
 GRADIENT_TOP_OPACITY = 0.0
-GRADIENT_BOTTOM_OPACITY = 0.85
+GRADIENT_BOTTOM_OPACITY = 0.92
+GRADIENT_BAND_TOP_RATIO = 0.72
+GRADIENT_LEFT_FEATHER_PX = 42
 
 
 def _qcolor(value: str, alpha: int = 255) -> QColor:
@@ -57,21 +59,79 @@ def subtitle_layout_box(
     return left_inset, max_width, bottom_pad
 
 
+def gradient_band_top(height: int) -> int:
+    height = max(1, int(height))
+    return min(height - 1, max(0, int(round(height * GRADIENT_BAND_TOP_RATIO))))
+
+
+def gradient_left_inset(width: int, avoid_left_avatar: bool = True) -> int:
+    left_inset, _, _ = subtitle_layout_box(width, 1, avoid_left_avatar)
+    return left_inset if avoid_left_avatar else 0
+
+
 def gradient_mask_box(
     width: int,
     height: int,
     avoid_left_avatar: bool = True,
 ) -> tuple[int, int, int, int]:
-    """Return (x, y, w, h) of the deep-blue gradient fill.
+    """Return (x, y, w, h) of the optional deep-blue gradient fill.
 
-    When avatar avoidance is on, the mask starts at the left inset so it does
-    not cover the bottom-left bust.
+    The mask is confined to the bottom dialogue band. When avatar avoidance is
+    on, painting begins a short feather before the ~19% inset so the left edge
+    fades in instead of cutting vertically through the sprites.
     """
     width = max(1, int(width))
     height = max(1, int(height))
-    left_inset, _, _ = subtitle_layout_box(width, height, avoid_left_avatar)
-    start_x = left_inset if avoid_left_avatar else 0
-    return start_x, 0, max(1, width - start_x), height
+    top = gradient_band_top(height)
+    inset = gradient_left_inset(width, avoid_left_avatar)
+    if avoid_left_avatar:
+        start_x = max(0, inset - GRADIENT_LEFT_FEATHER_PX)
+    else:
+        start_x = 0
+    return start_x, top, max(1, width - start_x), max(1, height - top)
+
+
+def gradient_vertical_alpha(y: int, height: int) -> float:
+    """Alpha of the dialogue-band gradient: 0 above/at the band top, ~0.92 at bottom."""
+    height = max(1, int(height))
+    y = int(y)
+    top = gradient_band_top(height)
+    if y < top:
+        return 0.0
+    span = max(1, height - 1 - top)
+    t = min(1.0, max(0.0, (y - top) / span))
+    return GRADIENT_TOP_OPACITY + (GRADIENT_BOTTOM_OPACITY - GRADIENT_TOP_OPACITY) * t
+
+
+def gradient_horizontal_factor(
+    x: int,
+    width: int,
+    avoid_left_avatar: bool = True,
+) -> float:
+    """Horizontal feather: 0 left of the fade, 1.0 at/after the avatar inset."""
+    if not avoid_left_avatar:
+        return 1.0
+    inset = gradient_left_inset(width, True)
+    feather = max(1, GRADIENT_LEFT_FEATHER_PX)
+    start = max(0, inset - feather)
+    x = int(x)
+    if x < start:
+        return 0.0
+    if x >= inset:
+        return 1.0
+    return (x - start) / float(max(1, inset - start))
+
+
+def gradient_mask_alpha(
+    x: int,
+    y: int,
+    width: int,
+    height: int,
+    avoid_left_avatar: bool = True,
+) -> float:
+    return gradient_vertical_alpha(y, height) * gradient_horizontal_factor(
+        x, width, avoid_left_avatar
+    )
 
 
 class OverlayWindow(QWidget):
@@ -158,35 +218,56 @@ class OverlayWindow(QWidget):
 
     def paintEvent(self, event) -> None:  # noqa: N802
         painter = QPainter(self)
-        painter.setRenderHint(QPainter.Antialiasing, True)
-        painter.setRenderHint(QPainter.TextAntialiasing, True)
-        rect = self.rect()
+        try:
+            painter.setRenderHint(QPainter.Antialiasing, True)
+            painter.setRenderHint(QPainter.TextAntialiasing, True)
+            rect = self.rect()
 
-        if self.style.mask_mode == "gradient":
-            self._paint_gradient_mask(painter, rect)
+            if self.style.mask_mode == "gradient":
+                self._paint_gradient_mask(painter, rect)
 
-        if not self.cue.has_text:
+            if self.cue.has_text:
+                self._paint_style_a(painter, rect)
+        except Exception:
+            # A single paint failure must never kill the overlay update loop.
+            pass
+        finally:
             painter.end()
-            return
-
-        self._paint_style_a(painter, rect)
-        painter.end()
 
     def _paint_gradient_mask(self, painter: QPainter, rect: QRect) -> None:
-        # #101C3E, 0% at top -> ~85% at bottom. No blur, no hard black box.
+        # Optional mode only. Bottom dialogue band, transparent upper screen.
+        width = max(1, rect.width())
+        height = max(1, rect.height())
         start_x, start_y, mask_w, mask_h = gradient_mask_box(
-            rect.width(),
-            rect.height(),
+            width,
+            height,
             self.style.avoid_left_avatar,
         )
         red, green, blue = GRADIENT_MASK_RGB
-        gradient = QLinearGradient(0, 0, 0, rect.height())
-        top = QColor(red, green, blue, int(round(GRADIENT_TOP_OPACITY * 255)))
-        bottom = QColor(red, green, blue, int(round(GRADIENT_BOTTOM_OPACITY * 255)))
-        gradient.setColorAt(0.0, top)
-        gradient.setColorAt(0.42, QColor(red, green, blue, int(round(0.28 * 255))))
-        gradient.setColorAt(1.0, bottom)
-        painter.fillRect(QRect(start_x, start_y, mask_w, mask_h), gradient)
+        image = QImage(width, height, QImage.Format_ARGB32_Premultiplied)
+        image.fill(Qt.transparent)
+        for y in range(start_y, height):
+            vertical = gradient_vertical_alpha(y, height)
+            if vertical <= 0.0:
+                continue
+            for x in range(start_x, width):
+                alpha = vertical * gradient_horizontal_factor(
+                    x, width, self.style.avoid_left_avatar
+                )
+                if alpha <= 0.0:
+                    continue
+                a = int(round(alpha * 255))
+                image.setPixel(
+                    x,
+                    y,
+                    QColor(
+                        (red * a) // 255,
+                        (green * a) // 255,
+                        (blue * a) // 255,
+                        a,
+                    ).rgba(),
+                )
+        painter.drawImage(0, 0, image)
 
     def _paint_style_a(self, painter: QPainter, rect: QRect) -> None:
         margin_x, max_width, bottom_pad = subtitle_layout_box(

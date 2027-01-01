@@ -9,7 +9,12 @@ from dataclasses import dataclass, field
 from typing import Optional
 
 from chromasub.adapters.base import TextAdapter
-from chromasub.text.cleaner import is_speaker_only_text, is_win32_menu_bar_text
+from chromasub.text.cleaner import (
+    is_non_dialogue_ui_text,
+    is_speaker_only_text,
+    is_win32_menu_bar_text,
+    prepare_hook_text,
+)
 from chromasub.text.splitter import has_cjk, has_kana
 
 _LINE_RE = re.compile(r"^\[(.*?)\]\s?(.*)$", re.S)
@@ -139,26 +144,63 @@ def is_high_repetition(text: str) -> bool:
     return unique_ratio <= 0.28 and len(compact) >= 8
 
 
+def scoring_text(text: str) -> str:
+    """Clean/extract dialogue before repetition, garbled checks, and scoring."""
+    raw = (text or "").strip()
+    if not raw:
+        return ""
+    try:
+        cleaned = prepare_hook_text(raw)
+    except Exception:
+        cleaned = raw
+    return cleaned or raw
+
+
 def is_garbled_text(text: str) -> bool:
     raw = text or ""
     if not raw.strip():
         return True
     if _REPLACEMENT_RE.search(raw):
         return True
-    if is_high_repetition(raw):
+    probe = scoring_text(raw) or raw
+    if is_high_repetition(probe):
         return True
-    if is_win32_menu_bar_text(raw):
+    if is_win32_menu_bar_text(raw) or is_win32_menu_bar_text(probe):
         return True
-    printable = [ch for ch in raw if not ch.isspace()]
+    printable = [ch for ch in probe if not ch.isspace()]
     if not printable:
         return True
     weird = sum(1 for ch in printable if ord(ch) < 32)
     return (weird / len(printable)) >= 0.2
 
 
+def is_genuine_dialogue(text: str) -> bool:
+    body = scoring_text(text)
+    if not body or is_non_dialogue_ui_text(body) or is_speaker_only_text(body):
+        return False
+    if is_garbled_text(body):
+        return False
+    quoted = any(mark in body for mark in "「」『』")
+    bilingual = has_kana(body) and has_cjk(body)
+    sentence = any(mark in body for mark in "。．.！!？?") and len(body) >= 4
+    chinese_line = has_cjk(body) and not has_kana(body) and len(body) >= 4
+    return bool(
+        quoted
+        or bilingual
+        or sentence
+        or chinese_line
+        or (has_kana(body) and len(body) >= 6)
+    )
+
+
 def text_quality_score(text: str) -> float:
-    body = (text or "").strip()
-    if not body or is_garbled_text(body):
+    raw = (text or "").strip()
+    if not raw:
+        return -100.0
+    if is_non_dialogue_ui_text(raw):
+        return -100.0
+    body = scoring_text(raw)
+    if not body or is_non_dialogue_ui_text(body) or is_garbled_text(body):
         return -100.0
     score = 0.0
     if has_kana(body):
@@ -167,6 +209,8 @@ def text_quality_score(text: str) -> float:
         score += 18.0
     if any(mark in body for mark in "「」『』"):
         score += 16.0
+    if has_kana(body) and has_cjk(body):
+        score += 12.0
     length = len(body)
     if 8 <= length <= 240:
         score += 20.0
@@ -229,41 +273,87 @@ class ThreadSelector:
         self.manual_lock = False
 
     def consider(self, parsed: dict) -> Optional[str]:
+        try:
+            return self._consider(parsed)
+        except Exception:
+            return None
+
+    def _consider(self, parsed: dict) -> Optional[str]:
         body = (parsed.get("text") or "").strip()
         thread_id = parsed.get("thread_id") or parsed.get("info") or ""
         hook = parsed.get("hook") or ""
         if not body or not thread_id:
             return None
-        if is_garbled_text(body) or is_high_repetition(body) or is_win32_menu_bar_text(body):
-            self._touch(thread_id, hook, body, score=-100.0)
+
+        cleaned = scoring_text(body)
+        if (
+            is_non_dialogue_ui_text(body)
+            or is_non_dialogue_ui_text(cleaned)
+            or is_win32_menu_bar_text(body)
+        ):
+            # UI / timestamps / stutter never lock and never count as dialogue.
+            self._touch(thread_id, hook, body, score=-100.0, dialogue=False)
+            self._release_auto_lock_if_stale(thread_id)
             return None
 
-        speaker_only = is_speaker_only_text(body)
-        score = thread_quality_score(hook, body)
-        state = self._touch(thread_id, hook, body, score=score)
+        if is_garbled_text(cleaned) or is_high_repetition(cleaned):
+            self._touch(thread_id, hook, body, score=-100.0, dialogue=False)
+            return None
+
+        speaker_only = is_speaker_only_text(cleaned) or is_speaker_only_text(body)
+        score = thread_quality_score(hook, cleaned)
+        state = self._touch(
+            thread_id,
+            hook,
+            cleaned or body,
+            score=score,
+            dialogue=not speaker_only,
+        )
         if speaker_only:
             state.speaker_only_hits += 1
-            # Speaker threads update state only; they never replace dialogue.
+            # Speaker-only lines never acquire or refresh a dialogue lock.
             return body
 
+        if not is_genuine_dialogue(cleaned):
+            # Weak non-dialogue must not steal or keep an automatic lock.
+            state.dialogue_hits = max(0, state.dialogue_hits - 1)
+            self._touch(thread_id, hook, cleaned or body, score=min(score, 20.0), dialogue=False)
+            if not self.manual_lock:
+                return None
+
         state.dialogue_hits += 1
-        if self.locked_id and thread_id != self.locked_id:
+        if self.manual_lock and self.locked_id and thread_id != self.locked_id:
             return None
+
+        if self.locked_id and thread_id != self.locked_id and not self.manual_lock:
+            if self._should_preempt(state, cleaned, score):
+                self.locked_id = thread_id
+                self.manual_lock = False
+            else:
+                return None
 
         if not self.locked_id:
             best = self._best_dialogue_thread()
             if best and best.thread_id != thread_id and best.score > score + 8:
                 return None
-            if self._should_autolock(state, body, score):
+            if self._should_autolock(state, cleaned, score):
                 self.locked_id = thread_id
                 self.manual_lock = False
 
-        if body == self.last_emitted:
+        emit = cleaned or body
+        if emit == self.last_emitted:
             return None
-        self.last_emitted = body
-        return body
+        self.last_emitted = emit
+        return emit
 
-    def _touch(self, thread_id: str, hook: str, text: str, score: float) -> ThreadState:
+    def _touch(
+        self,
+        thread_id: str,
+        hook: str,
+        text: str,
+        score: float,
+        dialogue: bool = True,
+    ) -> ThreadState:
         state = self.threads.get(thread_id)
         if state is None:
             state = ThreadState(thread_id=thread_id, hook=hook)
@@ -271,8 +361,12 @@ class ThreadSelector:
         state.hook = hook or state.hook
         state.last_text = text
         state.hits += 1
-        # Keep a slowly decaying peak so a once-good thread is not forgotten.
-        state.score = max(score, state.score * 0.85)
+        if dialogue and score > 0:
+            # Keep a slowly decaying peak so a once-good thread is not forgotten.
+            state.score = max(score, state.score * 0.85)
+        else:
+            # UI / noise must never boost dialogue-lock eligibility.
+            state.score = min(state.score * 0.5, score if score < 0 else 0.0)
         return state
 
     def _best_dialogue_thread(self) -> Optional[ThreadState]:
@@ -281,8 +375,43 @@ class ThreadSelector:
             return None
         return max(candidates, key=lambda item: (item.score, item.dialogue_hits))
 
+    def _locked_state(self) -> Optional[ThreadState]:
+        if not self.locked_id:
+            return None
+        return self.threads.get(self.locked_id)
+
+    def _release_auto_lock_if_stale(self, thread_id: str) -> None:
+        if self.manual_lock or not self.locked_id:
+            return
+        if thread_id != self.locked_id:
+            return
+        locked = self._locked_state()
+        if locked is None:
+            self.locked_id = None
+            return
+        if locked.dialogue_hits <= 0 or is_non_dialogue_ui_text(locked.last_text):
+            self.locked_id = None
+
+    def _should_preempt(self, state: ThreadState, text: str, score: float) -> bool:
+        if self.manual_lock:
+            return False
+        locked = self._locked_state()
+        if locked is None:
+            return True
+        if locked.dialogue_hits <= 0 or is_non_dialogue_ui_text(locked.last_text):
+            return is_genuine_dialogue(text)
+        if is_genuine_dialogue(text) and not is_genuine_dialogue(locked.last_text):
+            return True
+        if is_genuine_dialogue(text) and score >= locked.score + 8:
+            return True
+        if score > locked.score + 16 and is_genuine_dialogue(text):
+            return True
+        return False
+
     def _should_autolock(self, state: ThreadState, text: str, score: float) -> bool:
         if state.dialogue_hits < 1:
+            return False
+        if not is_genuine_dialogue(text):
             return False
         if hook_score(state.hook) >= 90 and score >= 80:
             return True
@@ -392,26 +521,35 @@ class TextractorAdapter(TextAdapter):
             buf = buf[even:]
             while "\n" in text:
                 line, text = text.split("\n", 1)
-                self._handle_line(line)
+                try:
+                    self._handle_line(line)
+                except Exception:
+                    continue
             # Put unused decoded remainder back only if we consumed complete lines.
             leftover = text.encode("utf-16le")
             buf = leftover + buf
         self.emit_status("TextractorCLI exited")
 
     def handle_cli_line(self, line: str) -> Optional[str]:
-        parsed = parse_textractor_line(line)
-        if is_system_or_usage_line(line, parsed):
+        try:
+            parsed = parse_textractor_line(line)
+            if is_system_or_usage_line(line, parsed):
+                return None
+            if not parsed:
+                return None
+            chosen = self.selector.consider(parsed)
+            self._notify_threads()
+            if chosen:
+                self.emit_origin(chosen)
+            return chosen
+        except Exception:
             return None
-        if not parsed:
-            return None
-        chosen = self.selector.consider(parsed)
-        self._notify_threads()
-        if chosen:
-            self.emit_origin(chosen)
-        return chosen
 
     def _handle_line(self, line: str) -> None:
-        self.handle_cli_line(line)
+        try:
+            self.handle_cli_line(line)
+        except Exception:
+            return
 
     def _notify_threads(self) -> None:
         if self.on_threads_changed:

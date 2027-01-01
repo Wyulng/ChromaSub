@@ -29,12 +29,21 @@ class TextAdapter:
 
     def emit_origin(self, text: str) -> None:
         if self.on_origin and text is not None:
-            self.on_origin(text)
+            try:
+                self.on_origin(text)
+            except Exception:
+                return
 
     def emit_trans(self, text: str) -> None:
         if self.on_trans and text is not None:
-            self.on_trans(text)
+            try:
+                self.on_trans(text)
+            except Exception:
+                return
 
     def emit_status(self, message: str) -> None:
         if self.on_status:
-            self.on_status(message)
+            try:
+                self.on_status(message)
+            except Exception:
+                return

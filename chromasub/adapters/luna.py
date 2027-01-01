@@ -82,10 +82,13 @@ class LunaAdapter(TextAdapter):
                     if isinstance(message, bytes):
                         message = message.decode("utf-8", errors="replace")
                     text = str(message)
-                    if kind == "origin":
-                        self.emit_origin(text)
-                    else:
-                        self.emit_trans(text)
+                    try:
+                        if kind == "origin":
+                            self.emit_origin(text)
+                        else:
+                            self.emit_trans(text)
+                    except Exception:
+                        continue
             except Exception as exc:
                 if self._running:
                     self.emit_status(f"LunaTranslator {kind} retry: {exc}")

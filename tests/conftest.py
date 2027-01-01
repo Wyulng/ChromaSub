@@ -58,14 +58,13 @@ def cg_only_frame() -> Image.Image:
 
 @pytest.fixture
 def live_frame_path() -> Path | None:
-    candidates = [
-        Path("/workspace/limelight_live_frame.png"),
-        Path("/tmp/chromasub_probe/live.png"),
-    ]
-    for path in candidates:
-        try:
-            if path.exists():
-                return path
-        except OSError:
-            continue
+    raw = os.environ.get("CHROMASUB_LIVE_FRAME", "").strip()
+    if not raw:
+        return None
+    path = Path(raw)
+    try:
+        if path.exists():
+            return path
+    except OSError:
+        return None
     return None
