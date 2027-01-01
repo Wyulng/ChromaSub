@@ -5,6 +5,7 @@ from ctypes import byref, create_unicode_buffer, wintypes
 from typing import Optional
 
 from chromasub.win32 import api
+from chromasub.win32.dpi import map_physical_client_rect_to_qt
 
 
 def enable_dpi_awareness() -> None:
@@ -50,7 +51,12 @@ def is_window_alive(hwnd: int) -> bool:
 
 
 def get_client_rect_screen(hwnd: int) -> Optional[tuple[int, int, int, int]]:
-    """Return (x, y, width, height) of the window client area in screen coords."""
+    """Return (x, y, width, height) of the window client area in physical screen pixels.
+
+    With Per-Monitor DPI awareness, GetClientRect / ClientToScreen report physical
+    pixels. Capture and hair-color sampling must keep using this physical rect.
+    Overlay placement should call :func:`get_client_rect_qt` instead.
+    """
     if sys.platform != "win32" or not hwnd:
         return None
     rect = api.RECT()
@@ -64,6 +70,14 @@ def get_client_rect_screen(hwnd: int) -> Optional[tuple[int, int, int, int]]:
     if width <= 0 or height <= 0:
         return None
     return int(pt.x), int(pt.y), width, height
+
+
+def get_client_rect_qt(hwnd: int) -> Optional[tuple[int, int, int, int]]:
+    """Return the client area mapped into Qt logical coordinates."""
+    physical = get_client_rect_screen(hwnd)
+    if not physical:
+        return None
+    return map_physical_client_rect_to_qt(hwnd, physical)
 
 
 def list_windows() -> list[dict]:

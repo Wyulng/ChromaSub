@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from chromasub.models import SubtitleCue
-from chromasub.text.cleaner import parse_game_text
+from chromasub.text.cleaner import is_speaker_only_text, parse_game_text
 from chromasub.text.splitter import is_chinese, is_japanese, split_bilingual
 
 
@@ -61,3 +61,48 @@ def build_cue(origin: str = "", trans: str = "") -> SubtitleCue:
         raw_origin=origin,
         raw_trans=trans,
     )
+
+
+def merge_display_cue(
+    current: SubtitleCue,
+    incoming: SubtitleCue,
+    origin: str = "",
+) -> SubtitleCue:
+    """Keep displayed dialogue when a speaker-only hook line arrives."""
+    speaker_only = bool(origin and is_speaker_only_text(origin)) or (
+        bool(incoming.speaker) and not incoming.has_dialogue
+    )
+    if speaker_only:
+        speaker = incoming.speaker or current.speaker
+        speaker_key = incoming.speaker_key or current.speaker_key
+        if current.has_dialogue:
+            return SubtitleCue(
+                speaker=speaker,
+                speaker_key=speaker_key,
+                jp=current.jp,
+                cn=current.cn,
+                narration=False,
+                raw_origin=origin or current.raw_origin,
+                raw_trans=current.raw_trans,
+            )
+        return SubtitleCue(
+            speaker=speaker,
+            speaker_key=speaker_key,
+            jp=incoming.jp,
+            cn=incoming.cn,
+            narration=False if speaker else incoming.narration,
+            raw_origin=origin or incoming.raw_origin,
+            raw_trans=incoming.raw_trans,
+        )
+
+    if incoming.has_dialogue and not incoming.speaker and current.speaker:
+        return SubtitleCue(
+            speaker=current.speaker,
+            speaker_key=current.speaker_key,
+            jp=incoming.jp,
+            cn=incoming.cn,
+            narration=False,
+            raw_origin=incoming.raw_origin,
+            raw_trans=incoming.raw_trans,
+        )
+    return incoming

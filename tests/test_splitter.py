@@ -25,6 +25,9 @@ def test_japanese_only():
     jp, cn = split_bilingual("夜が更けていく。")
     assert jp == "夜が更けていく。"
     assert cn == ""
+    jp, cn = split_bilingual("放課後の教室に、夕方の光が差し込んでいた。")
+    assert jp.startswith("放課後")
+    assert cn == ""
 
 
 def test_chinese_only():
@@ -46,3 +49,30 @@ def test_pipeline_narration_from_origin_only():
     cue = build_cue("静かな夜だった。", "")
     assert cue.narration is True
     assert cue.jp
+
+
+def test_unquoted_narration_jp_then_cn():
+    text = "放課後の教室に、夕方の光が差し込んでいた。放学后的教室里，洒进了傍晚的光线。"
+    jp, cn = split_bilingual(text)
+    assert is_japanese(jp)
+    assert is_chinese(cn)
+    assert "教室" in jp
+    assert "放学后" in cn
+    cue = build_cue(text, "")
+    assert cue.narration is True
+    assert "差し込んで" in cue.jp
+    assert "傍晚" in cue.cn
+
+
+def test_unquoted_narration_cn_then_jp():
+    text = "夜深了。夜が更けていく。"
+    jp, cn = split_bilingual(text)
+    assert jp == "夜が更けていく。"
+    assert cn == "夜深了。"
+
+
+def test_unquoted_narration_newline_still_splits():
+    text = "放課後の教室に、夕方の光が差し込んでいた。\n放学后的教室里，洒进了傍晚的光线。"
+    jp, cn = split_bilingual(text)
+    assert is_japanese(jp)
+    assert is_chinese(cn)

@@ -127,11 +127,12 @@ python -m pytest -q
 测试覆盖：
 
 - 文本清洗与说话人去重
-- 中日文分行与 Luna 原文/译文配对
+- 中日文分行与 Luna 原文/译文配对（含无引号旁白）
 - 发色采样（合成胸像 / 黑发 / 银发 / 纯 CG）
 - 描边与微光推导
 - 调色板 JSON 读写
-- TextractorCLI UTF-16LE 命令与输出行解析
+- TextractorCLI UTF-16LE 命令、Usage/系统行过滤、线程评分与锁定
+- Windows DPI 物理像素到 Qt 逻辑坐标换算
 - Style A 离屏预览渲染
 
 ## 项目结构

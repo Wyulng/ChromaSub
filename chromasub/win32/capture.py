@@ -7,11 +7,17 @@ from typing import Optional
 from PIL import Image
 
 from chromasub.win32 import api
+from chromasub.win32.dpi import dpi_scale_for_window, logical_point_to_capture_pixel
 from chromasub.win32.windows import get_client_rect_screen
 
 
 def capture_client(hwnd: int) -> Optional[Image.Image]:
-    """Capture the target window client area as a PIL RGB image."""
+    """Capture the target window client area as a PIL RGB image.
+
+    The bitmap stays in physical pixels so hair-color sampling boxes remain
+    aligned with the game client even when the overlay is placed in Qt logical
+    coordinates.
+    """
     if sys.platform != "win32" or not hwnd:
         return None
     rect = get_client_rect_screen(hwnd)
@@ -76,6 +82,21 @@ def _bitmap_to_image(mem_dc, bmp, width: int, height: int) -> Optional[Image.Ima
         return None
     image = Image.frombuffer("RGB", (width, height), buf, "raw", "BGRX", 0, 1)
     return image.copy()
+
+
+def overlay_point_to_capture_pixel(
+    hwnd: int,
+    logical_x: float,
+    logical_y: float,
+    image: Optional[Image.Image] = None,
+) -> tuple[int, int]:
+    """Convert an overlay logical point to a pixel in the physical capture."""
+    scale = dpi_scale_for_window(hwnd)
+    px, py = logical_point_to_capture_pixel(logical_x, logical_y, scale)
+    if image is not None:
+        px = max(0, min(image.size[0] - 1, px))
+        py = max(0, min(image.size[1] - 1, py))
+    return px, py
 
 
 def _is_mostly_black(image: Image.Image, threshold: float = 0.98) -> bool:

@@ -15,7 +15,7 @@ from chromasub.color.sampler import sample_hair_color
 from chromasub.config import load_config, palettes_dir, save_config
 from chromasub.demo import DEMO_CUES, make_demo_frame
 from chromasub.models import AppConfig, CharacterPalette, SubtitleCue
-from chromasub.text.pipeline import build_cue
+from chromasub.text.pipeline import build_cue, merge_display_cue
 from chromasub.ui.overlay import OverlayWindow
 from chromasub.ui.tray import StyleDialog, TrayController
 from chromasub.win32.capture import capture_client
@@ -26,13 +26,16 @@ class _Bridge(QObject):
     origin = Signal(str)
     trans = Signal(str)
     status = Signal(str)
+    threads_changed = Signal()
 
 
 class DemoBackdrop(QWidget):
     def __init__(self):
         super().__init__(None)
         self.setWindowTitle("ChromaSub Demo")
-        self.setWindowFlags(Qt.Window | Qt.WindowStaysOnTopHint)
+        # Demo is a normal window. The overlay stays topmost so this backdrop
+        # cannot cover Style A subtitles.
+        self.setWindowFlags(Qt.Window)
         frame = make_demo_frame(1280, 720)
         qimage = ImageQt(frame.convert("RGBA"))
         self._pix = QPixmap.fromImage(qimage)
@@ -67,6 +70,8 @@ class ChromaSubApp:
         self.bridge.origin.connect(self._on_origin)
         self.bridge.trans.connect(self._on_trans)
         self.bridge.status.connect(self._on_status)
+        self.bridge.threads_changed.connect(self._on_threads_changed)
+        self._thread_menu_sig = ""
         self.pending_origin = ""
         self.pending_trans = ""
         self.current_cue = SubtitleCue(None, None, "", "", True)
@@ -100,6 +105,9 @@ class ChromaSubApp:
                 on_quit=self.quit,
                 on_pick_textractor=self.pick_textractor,
                 on_luna_port=self.edit_luna_port,
+                on_textractor_lock=self.lock_textractor_thread,
+                on_textractor_unlock=self.unlock_textractor_thread,
+                get_textractor_threads=self.textractor_threads,
             )
         if self.cfg.demo_mode or self.self_test:
             self.set_demo(True)
@@ -192,11 +200,10 @@ class ChromaSubApp:
             if self.demo_window is None:
                 self.demo_window = DemoBackdrop()
             self.demo_window.show()
-            self.demo_window.raise_()
             rect = self.demo_window.client_rect()
             self.overlay.set_demo_rect(rect)
             self.overlay.show()
-            self.overlay.raise_()
+            self.overlay.keep_on_top()
             self.cfg.game_slug = "demo"
             self._demo_index = 0
             self._show_demo_cue()
@@ -241,6 +248,7 @@ class ChromaSubApp:
     def _align_demo(self) -> None:
         if self.demo_window and self.cfg.demo_mode:
             self.overlay.set_demo_rect(self.demo_window.client_rect())
+            self.overlay.keep_on_top()
 
     def _advance_demo(self) -> None:
         self._demo_index = (self._demo_index + 1) % len(DEMO_CUES)
@@ -271,6 +279,7 @@ class ChromaSubApp:
                 pid=pid,
                 on_origin=self.bridge.origin.emit,
                 on_status=self.bridge.status.emit,
+                on_threads_changed=self.bridge.threads_changed.emit,
             )
         else:
             self.adapter = ClipboardAdapter(
@@ -309,13 +318,43 @@ class ChromaSubApp:
         self._display_texts(self.pending_origin, self.pending_trans)
 
     def _display_texts(self, origin: str, trans: str) -> None:
-        cue = build_cue(origin, trans)
+        incoming = build_cue(origin, trans)
+        cue = merge_display_cue(self.current_cue, incoming, origin=origin)
         if not cue.has_text:
             return
         palette = self._resolve_palette(cue)
         self.current_cue = cue
         self.current_palette = palette
         self.overlay.set_cue(cue, palette)
+
+    def textractor_threads(self) -> list[dict]:
+        if isinstance(self.adapter, TextractorAdapter):
+            return self.adapter.list_threads()
+        return []
+
+    def lock_textractor_thread(self, thread_id: str) -> None:
+        if isinstance(self.adapter, TextractorAdapter):
+            self.adapter.lock_thread(thread_id)
+            if self.tray:
+                self.tray.rebuild()
+
+    def unlock_textractor_thread(self) -> None:
+        if isinstance(self.adapter, TextractorAdapter):
+            self.adapter.unlock_thread()
+            if self.tray:
+                self.tray.rebuild()
+
+    def _on_threads_changed(self) -> None:
+        threads = self.textractor_threads()
+        signature = "|".join(
+            f"{item.get('thread_id')}:{int(bool(item.get('locked')))}:{item.get('hook')}"
+            for item in threads
+        )
+        if signature == self._thread_menu_sig:
+            return
+        self._thread_menu_sig = signature
+        if self.tray:
+            self.tray.rebuild()
 
     def _resolve_palette(
         self,

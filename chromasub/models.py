@@ -26,8 +26,12 @@ class SubtitleCue:
     raw_trans: str = ""
 
     @property
+    def has_dialogue(self) -> bool:
+        return bool((self.jp or "").strip() or (self.cn or "").strip())
+
+    @property
     def has_text(self) -> bool:
-        return bool((self.jp or "").strip() or (self.cn or "").strip() or (self.speaker or "").strip())
+        return bool(self.has_dialogue or (self.speaker or "").strip())
 
 
 @dataclass

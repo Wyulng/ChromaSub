@@ -281,6 +281,29 @@ def clean_text(text: str) -> str:
     return text
 
 
+def looks_like_speaker_name(line: str) -> bool:
+    return _looks_like_name_line(line)
+
+
+def is_speaker_only_text(text: str) -> bool:
+    """True when a hook line is only a character name and carries no dialogue."""
+    cleaned = clean_text(text or "")
+    if not cleaned:
+        return False
+    parsed_speaker, remainder = extract_speaker(cleaned)
+    jp, cn = split_bilingual(remainder)
+    if parsed_speaker and not (jp or "").strip() and not (cn or "").strip():
+        return True
+    if parsed_speaker:
+        return False
+    compact = cleaned.strip("【】[]「」『』 \t")
+    if looks_like_speaker_name(compact) and not has_kana(compact):
+        # Bare Kirikiri speaker-thread output such as "惠凪".
+        if not any(ch in compact for ch in "。．.！!？?…「」『』"):
+            return True
+    return False
+
+
 def parse_game_text(text: str) -> ParsedText:
     raw = text or ""
     cleaned = clean_text(raw)

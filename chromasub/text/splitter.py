@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import re
+from typing import Optional
 
 _QUOTE_RE = re.compile(r"[「『“\"](.+?)[」』”\"]", re.S)
 _KANA_RE = re.compile(r"[\u3040-\u30ff\u31f0-\u31ff]")
@@ -63,6 +64,56 @@ def _classify_lines(lines: list[str]) -> tuple[str, str]:
     return jp, cn
 
 
+_SENTENCE_END = set("。．.！!？?\n")
+_PUNCT_ONLY_RE = re.compile(r"^[\s。．.！!？?…・、,，]+$")
+
+
+def _split_sentences(text: str) -> list[str]:
+    parts: list[str] = []
+    buf: list[str] = []
+    for ch in text or "":
+        buf.append(ch)
+        if ch in _SENTENCE_END:
+            piece = "".join(buf).strip()
+            if piece and not _PUNCT_ONLY_RE.match(piece):
+                parts.append(piece)
+            buf = []
+    tail = "".join(buf).strip()
+    if tail and not _PUNCT_ONLY_RE.match(tail):
+        parts.append(tail)
+    return parts
+
+
+def split_unquoted_mixed(text: str) -> Optional[tuple[str, str]]:
+    """Split unquoted JP+CN narration using kana vs pure-Chinese boundaries."""
+    raw = (text or "").strip()
+    if not raw or not has_kana(raw) or not has_cjk(raw):
+        return None
+
+    sentences = _split_sentences(raw)
+    if len(sentences) >= 2:
+        jp, cn = _classify_lines(sentences)
+        if jp and cn:
+            return jp, cn
+
+    # Fallback: concatenated JP then CN without a newline. Japanese lines often
+    # begin with kanji, so a leading CJK run is not treated as Chinese.
+    for index in range(1, len(raw)):
+        left = raw[:index].strip()
+        right = raw[index:].strip()
+        if len(left) < 2 or len(right) < 2:
+            continue
+        if is_japanese(left) and is_chinese(right):
+            return left, right
+        if (
+            is_chinese(left)
+            and is_japanese(right)
+            and left[-1] in "。．.！!？?，,"
+        ):
+            return right, left
+    return None
+
+
 def split_bilingual(text: str) -> tuple[str, str]:
     """Return (jp, cn) from mixed or quoted visual-novel text."""
     raw = (text or "").strip()
@@ -82,12 +133,25 @@ def split_bilingual(text: str) -> tuple[str, str]:
             return jp, cn
         if jp or cn:
             # One language across multiple lines.
+            mixed_lines = split_unquoted_mixed(raw)
+            if mixed_lines:
+                return mixed_lines
             return jp, cn
 
     if quotes:
-        return _classify_lines(quotes)
+        quoted_jp, quoted_cn = _classify_lines(quotes)
+        if quoted_jp and quoted_cn:
+            return quoted_jp, quoted_cn
+        mixed_quoted = split_unquoted_mixed(_strip_quotes(raw) if not quotes else quotes[0])
+        if mixed_quoted:
+            return mixed_quoted
+        if quoted_jp or quoted_cn:
+            return quoted_jp, quoted_cn
 
     body = _strip_quotes(raw)
+    mixed = split_unquoted_mixed(body)
+    if mixed:
+        return mixed
     if is_japanese(body):
         return body, ""
     if is_chinese(body):

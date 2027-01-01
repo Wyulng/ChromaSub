@@ -18,12 +18,29 @@ from chromasub.color.convert import hex_to_rgb
 from chromasub.color.palette import fallback_palette
 from chromasub.models import CharacterPalette, OverlayStyle, SubtitleCue
 from chromasub.ui.fonts import dialogue_font, narration_font
-from chromasub.win32.windows import get_client_rect_screen, is_window_alive, make_click_through
+from chromasub.win32.windows import get_client_rect_qt, is_window_alive, make_click_through
+
+# Extra inset so stroked / glowing glyphs never kiss the client edge.
+STROKE_INSET = 12
 
 
 def _qcolor(value: str, alpha: int = 255) -> QColor:
     r, g, b = hex_to_rgb(value)
     return QColor(r, g, b, alpha)
+
+
+def subtitle_layout_box(width: int, height: int) -> tuple[int, int, int]:
+    """Return (margin_x, max_text_width, bottom_pad) that stay inside the client.
+
+    Margins scale with the overlay size so 100% / 125% / 150% / 200% DPI all
+    keep wrapped lines clear of the left, right, and bottom edges.
+    """
+    width = max(1, int(width))
+    height = max(1, int(height))
+    margin_x = max(36, int(width * 0.045)) + STROKE_INSET
+    max_width = max(48, width - margin_x * 2)
+    bottom_pad = max(32, int(height * 0.06)) + STROKE_INSET
+    return margin_x, max_width, bottom_pad
 
 
 class OverlayWindow(QWidget):
@@ -79,6 +96,11 @@ class OverlayWindow(QWidget):
         self.demo_rect = rect
         self.target_hwnd = 0
         self.setGeometry(*rect)
+        self.keep_on_top()
+
+    def keep_on_top(self) -> None:
+        self.raise_()
+        self._apply_native_styles()
 
     def _apply_native_styles(self) -> None:
         if self.click_through:
@@ -88,12 +110,13 @@ class OverlayWindow(QWidget):
         if self.demo_rect:
             if self.geometry().getRect() != self.demo_rect:
                 self.setGeometry(*self.demo_rect)
+            self.keep_on_top()
             return
         if not self.target_hwnd:
             return
         if not is_window_alive(self.target_hwnd):
             return
-        rect = get_client_rect_screen(self.target_hwnd)
+        rect = get_client_rect_qt(self.target_hwnd)
         if not rect:
             return
         x, y, w, h = rect
@@ -129,8 +152,7 @@ class OverlayWindow(QWidget):
         painter.fillRect(rect, gradient)
 
     def _paint_style_a(self, painter: QPainter, rect: QRect) -> None:
-        margin_x = max(36, int(rect.width() * 0.045))
-        max_width = rect.width() - margin_x * 2
+        margin_x, max_width, bottom_pad = subtitle_layout_box(rect.width(), rect.height())
         narration = self.cue.narration
         palette = fallback_palette("narration") if narration else self.palette
 
@@ -159,9 +181,12 @@ class OverlayWindow(QWidget):
         if second:
             block_h += 6 + len(second) * (second_h + 4)
 
-        bottom_pad = max(28, int(rect.height() * 0.055))
         y = rect.height() - bottom_pad - block_h - int(self.style.y_offset)
-        y = max(12, y)
+        y = max(12 + STROKE_INSET, y)
+        # Keep the last baseline above the bottom inset even after wrapping.
+        overflow = (y + block_h + bottom_pad) - rect.height()
+        if overflow > 0:
+            y = max(8, y - overflow)
 
         if self.cue.speaker and not narration:
             y = self._paint_speaker(painter, margin_x, y, self.cue.speaker, speaker_font, palette)
@@ -245,6 +270,7 @@ class OverlayWindow(QWidget):
 
     def _wrap(self, text: str, font: QFont, max_width: int) -> list[str]:
         metrics = QFontMetrics(font)
+        usable = max(24, int(max_width) - STROKE_INSET)
         lines: list[str] = []
         for paragraph in (text or "").splitlines() or [""]:
             if not paragraph:
@@ -252,7 +278,7 @@ class OverlayWindow(QWidget):
             current = ""
             for ch in paragraph:
                 trial = current + ch
-                if current and metrics.horizontalAdvance(trial) > max_width:
+                if current and metrics.horizontalAdvance(trial) > usable:
                     lines.append(current)
                     current = ch
                 else:
