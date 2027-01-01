@@ -95,7 +95,9 @@ def main() -> int:
         "invalidate",
         "plugin.log",
         "drawName speaker=",
-        "Layer.drawText incontextof",
+        "self.__chromasubOrigDrawText",
+        "receipt.save",
+        "ml.__chromasubOrigProcessCh incontextof ml",
         "__ChromaSubLogPath",
     ]
     for token in required:
@@ -167,6 +169,16 @@ def main() -> int:
         fail("plugin must guard re-entrant TVPExecuteScript")
     if "already owned" not in plugin and "Subclass skipped" not in plugin:
         fail("plugin must refuse duplicate WndProc subclassing")
+
+    if "orig incontextof self" in stripped or "return orig(x, y, text" not in stripped:
+        fail("preserve the game's own font renderer")
+    if "TextWriteStream" in stripped or "lines.save(" not in stripped:
+        fail("use the game-supported Array.save logger")
+    if plugin.count("InterlockedExchange(&g_ready, 1)") != 2 or plugin.count("if (!run_runtime())") != 2:
+        fail("both init and reload must require runtime confirmation")
+    loader = (root / "src/loader/chromasub_loader.cpp").read_text(encoding="utf-8")
+    if "send_msg(hwnd, WM_CHROMASUB_INIT)" in loader:
+        fail("only the plugin should initialize its runtime")
 
     print(f"TJS runtime checks passed ({TJS}, {len(text)} bytes, try/catch={try_count})")
     return 0

@@ -150,7 +150,7 @@ std::string config_to_tjs_literal(const Config& cfg) {
     for (const auto& kv : cfg.color_overrides) {
         if (!first) oss << ",";
         first = false;
-        oss << "\"" << tjs_escape(kv.first) << "\":\"" << tjs_escape(kv.second) << "\"";
+        oss << "\"" << tjs_escape(kv.first) << "\"=>\"" << tjs_escape(kv.second) << "\"";
     }
     oss << "]";
     oss << "]";

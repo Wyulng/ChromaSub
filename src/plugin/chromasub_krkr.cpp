@@ -330,13 +330,26 @@ static std::string build_boot_script() {
 static bool subclass_window(HWND hwnd);
 static LRESULT CALLBACK SubclassProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp);
 
+static bool run_runtime() {
+    const auto path = chromasub::log_path() + ".ready";
+    if (!DeleteFileA(path.c_str()) && GetLastError() != ERROR_FILE_NOT_FOUND) return false;
+    if (!exec_tjs_utf8(build_boot_script())) return false;
+    if (GetFileAttributesA(path.c_str()) != INVALID_FILE_ATTRIBUTES) return true;
+    logf("No TJS receipt: see plugin.log.tjs");
+    return false;
+}
+
 static void ui_init() {
     try {
-        if (g_unloading) return;
+        if (g_unloading || g_ready) return;
         if (g_life.phase == chromasub::PluginPhase::Idle || g_life.phase == chromasub::PluginPhase::Stopped) {
             g_life.begin_start();
         }
-        exec_tjs_utf8(build_boot_script());
+        if (!run_runtime()) {
+            InterlockedExchange(&g_ready, 0);
+            if (g_life.phase == chromasub::PluginPhase::Executing) g_life.end_reload();
+            return;
+        }
         g_life.note_hooks_installed();
         if (g_life.phase == chromasub::PluginPhase::Starting) g_life.mark_ready();
         InterlockedExchange(&g_ready, 1);
@@ -362,7 +375,11 @@ static void ui_reload() {
             logf("reload ignored: phase=%s", chromasub::phase_name(g_life.phase));
             return;
         }
-        exec_tjs_utf8(build_boot_script());
+        if (!run_runtime()) {
+            InterlockedExchange(&g_ready, 0);
+            if (g_life.phase == chromasub::PluginPhase::Executing) g_life.end_reload();
+            return;
+        }
         g_life.note_hooks_installed();
         if (g_life.phase == chromasub::PluginPhase::Executing) g_life.end_reload();
         else if (g_life.phase == chromasub::PluginPhase::Starting) g_life.mark_ready();
@@ -394,7 +411,7 @@ static void ui_unload() {
     try {
         InterlockedExchange(&g_unloading, 1);
         g_life.begin_unload();
-        if (g_life.hooks_installed || g_ready) {
+        if (pTVPExecuteScript) {
             exec_tjs_utf8(
                 "try { if (typeof global.ChromaSub != \"undefined\" && ChromaSub !== void) ChromaSub.shutdown(); } catch "
                 "(e) {}\n");
@@ -421,7 +438,7 @@ static LRESULT CALLBACK SubclassProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) 
         }
         if (msg == WM_CHROMASUB_RELOAD) {
             ui_reload();
-            return 1;
+            return g_ready;
         }
         if (msg == WM_CHROMASUB_UNLOAD) {
             ui_unload();
@@ -479,7 +496,6 @@ static bool subclass_window(HWND hwnd) {
         g_life.note_subclass();
         logf("Subclass skipped: already owned HWND=%p orig=%p", hwnd, (void*)g_origWndProc);
         if (!g_timer) g_timer = SetTimer(hwnd, 0x4353, 1000, nullptr);
-        InterlockedExchange(&g_ready, 1);
         return true;
     }
     g_hwnd = hwnd;
@@ -498,7 +514,6 @@ static bool subclass_window(HWND hwnd) {
     }
     logf("Subclassed HWND=%p orig=%p uiTid=%lu", hwnd, (void*)g_origWndProc, g_uiTid);
     if (!g_timer) g_timer = SetTimer(hwnd, 0x4353, 1000, nullptr);
-    InterlockedExchange(&g_ready, 1);
     return g_origWndProc != nullptr;
 }
 

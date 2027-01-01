@@ -387,14 +387,11 @@ int run_loader(int argc, wchar_t** argv) {
             if (!inject_dll(pid, dll)) return 5;
             println("已注入 chromasub_krkr.dll");
         } else {
-            println("插件已在进程中，发送初始化/重载");
+            println("插件已加载，检查运行状态");
         }
-        wait_for_ping(pid, 40);
-        hwnd = find_window_for_pid(pid);
-        if (hwnd) {
-            // INIT installs once; a second INIT/RELOAD is a no-op reload of config.
-            send_msg(hwnd, WM_CHROMASUB_INIT);
-            send_msg(hwnd, WM_CHROMASUB_RELOAD);
+        if (!wait_for_ping(pid, 40)) {
+            println("未收到字幕层就绪确认，请检查 plugin.log 和 plugin.log.tjs");
+            return 8;
         }
         println("附加完成。可用 --reload / --detach。");
         return 0;
@@ -410,14 +407,11 @@ int run_loader(int argc, wchar_t** argv) {
             println("插件未附加，请先 --attach");
             return 7;
         }
-        LRESULT ping = send_msg(hwnd, WM_CHROMASUB_PING);
-        if (ping != (LRESULT)CHROMASUB_PING_MAGIC) {
-            send_msg(hwnd, WM_CHROMASUB_INIT);
-            wait_for_ping(pid, 20);
-            hwnd = find_window_for_pid(pid);
+        if (!send_msg(hwnd, WM_CHROMASUB_RELOAD)) {
+            println("重载未确认，请检查 plugin.log.tjs");
+            return 8;
         }
-        LRESULT r = send_msg(hwnd, WM_CHROMASUB_RELOAD);
-        println(r ? "已热重载 config.json" : "重载消息已发送（若插件未附加请先 --attach）");
+        println("已热重载 config.json");
         return 0;
     }
 
