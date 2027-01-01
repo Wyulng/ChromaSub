@@ -90,6 +90,13 @@ def main() -> int:
         "csIsBlank",
         "L[face]",
         "Dialog",
+        "textLayer",
+        "piledCopy",
+        "invalidate",
+        "plugin.log",
+        "drawName speaker=",
+        "Layer.drawText incontextof",
+        "__ChromaSubLogPath",
     ]
     for token in required:
         if token not in text:
@@ -114,6 +121,52 @@ def main() -> int:
     # Empty speaker must switch to narration immediately.
     if "csIsBlank(name)" not in text or "narration: true" not in text:
         fail("blank speaker must enter narration styling")
+
+    # Dialogue body in 橘光柠水随想曲 is drawn on messages[0].textLayer.
+    if "csWrapDrawText(ml.textLayer" not in text:
+        fail("runtime must wrap ml.textLayer.drawText")
+    if "csWrapDrawText(ml.nameLayer" not in text:
+        fail("runtime must wrap ml.nameLayer.drawText")
+    if "csWrapDrawText(ml.lineLayer" not in text:
+        fail("runtime must keep ml.lineLayer.drawText as a compatibility fallback")
+    if "csWrapDrawText(ml," not in text and 'csWrapDrawText(ml, pageTag' not in text:
+        fail("runtime must keep wrapping ml.drawText as a compatibility fallback")
+
+    hook = text.split("function csHookMessageLayer", 1)[-1].split("function csEachMessage0", 1)[0]
+    if hook.count("csWrapDrawText(ml.lineLayer") != 1:
+        fail("csHookMessageLayer must wrap lineLayer once (duplicate lineLayer wrap is a bug)")
+    if "csWrapDrawText(ml.textLayer" not in hook:
+        fail("csHookMessageLayer must wrap textLayer")
+    if "csWrapDrawText(ml.nameLayer" not in hook:
+        fail("csHookMessageLayer must wrap nameLayer")
+
+    if "piledCopy" not in text or "csCaptureLayer" not in text:
+        fail("1x1 EnvGraphicLayer sampling must capture via piledCopy")
+    if "csReleaseTempLayer" not in text or "invalidate" not in text:
+        fail("temporary capture layers must be invalidated after sampling")
+    if "hair=" not in text or "outline=" not in text or "glow=" not in text:
+        fail("runtime must log sampled hair / outline / glow HEX values")
+
+    # Native plugin / loader must not use std::thread (destructor can std::terminate).
+    root = pathlib.Path(__file__).resolve().parents[1]
+    for rel in ("src/plugin/chromasub_krkr.cpp", "src/loader/chromasub_loader.cpp"):
+        src = (root / rel).read_text(encoding="utf-8")
+        if "std::thread" in src:
+            fail(f"{rel} must not use std::thread")
+        if "CreateThread" not in src and rel.endswith("chromasub_krkr.cpp"):
+            fail("plugin must start with native CreateThread")
+        if "catch (...)" not in src:
+            fail(f"{rel} must swallow C++ exceptions at ABI boundaries")
+        if "TVPExecuteScript" in src and "(__stdcall* fn_TVPExecuteScript)" not in src:
+            fail("TVPExecuteScript must stay __stdcall like the zero-crash probe")
+        if "TJSAllocVariantString" in src and "(__stdcall* fn_TJSAllocVariantString)" not in src:
+            fail("TJSAllocVariantString must stay __stdcall like the zero-crash probe")
+
+    plugin = (root / "src/plugin/chromasub_krkr.cpp").read_text(encoding="utf-8")
+    if "g_inTjs" not in plugin:
+        fail("plugin must guard re-entrant TVPExecuteScript")
+    if "already owned" not in plugin and "Subclass skipped" not in plugin:
+        fail("plugin must refuse duplicate WndProc subclassing")
 
     print(f"TJS runtime checks passed ({TJS}, {len(text)} bytes, try/catch={try_count})")
     return 0

@@ -31,14 +31,15 @@ chromasub_krkr.dll
         ├─ 子类化 TVPMainWindow，用 WM_APP 把 TJS 执行限制在 UI 线程
         └─ 嵌入 chromasub_runtime.tjs
              ├─ 跟踪说话人 / 旁白
-             ├─ 从立绘层或 L[face] 采样发色（利用 Alpha，过滤肤色与近黑白灰）
+             ├─ 挂钩 messages[0].textLayer / nameLayer（lineLayer 与消息层自身作兼容回退）
+             ├─ 立绘层或 L[face] 若为 1x1 EnvGraphicLayer，先 piledCopy 到临时 Layer 再采样
              └─ Style A：白字 + 深饱和描边 + 克制微光，并支持双语字号缩放
 ```
 
 配置与日志位于 `%APPDATA%\ChromaSub\`：
 
 - `config.json`：开关、描边 / 微光强度、字号、角色颜色覆盖
-- `plugin.log`：插件发现与注入日志
+- `plugin.log`：插件发现、注入、每次 `drawName` 说话人、采样发色 HEX（或 override/fallback 原因）以及推导出的 outline / glow
 
 ## 交叉编译
 

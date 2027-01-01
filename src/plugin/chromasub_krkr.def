@@ -2,3 +2,4 @@ EXPORTS
     V2Link
     V2Unlink
     ChromaSub_Ping
+    ChromaSub_Start
