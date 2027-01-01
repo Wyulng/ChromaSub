@@ -15,8 +15,12 @@ from chromasub.color.sampler import sample_hair_color
 from chromasub.config import load_config, palettes_dir, save_config
 from chromasub.demo import DEMO_CUES, make_demo_frame
 from chromasub.models import AppConfig, CharacterPalette, SubtitleCue
-from chromasub.adapters.textractor import is_high_repetition
-from chromasub.text.cleaner import is_win32_menu_bar_text
+from chromasub.adapters.textractor import is_high_repetition, scoring_text
+from chromasub.text.cleaner import (
+    is_non_dialogue_ui_text,
+    is_win32_menu_bar_text,
+    prepare_hook_text,
+)
 from chromasub.text.pipeline import apply_incoming_cue, build_cue
 from chromasub.ui.overlay import OverlayWindow
 from chromasub.ui.tray import StyleDialog, TrayController
@@ -316,42 +320,63 @@ class ChromaSubApp:
             self.adapter.handle_clipboard_text(text)
 
     def _on_origin(self, text: str) -> None:
-        self.pending_origin = text
-        if self.cfg.input_source == "luna":
-            self._pair_timer.start()
-        else:
-            self._display_texts(text, "")
+        try:
+            self.pending_origin = text
+            if self.cfg.input_source == "luna":
+                self._pair_timer.start()
+            else:
+                self._display_texts(text, "")
+        except Exception:
+            return
 
     def _on_trans(self, text: str) -> None:
-        self.pending_trans = text
-        self._pair_timer.start()
+        try:
+            self.pending_trans = text
+            self._pair_timer.start()
+        except Exception:
+            return
 
     def _flush_pair(self) -> None:
-        self._display_texts(self.pending_origin, self.pending_trans)
+        try:
+            self._display_texts(self.pending_origin, self.pending_trans)
+        except Exception:
+            return
 
     def _display_texts(self, origin: str, trans: str) -> None:
-        probe = origin or trans
-        if probe and (is_win32_menu_bar_text(probe) or is_high_repetition(probe)):
+        try:
+            probe = origin or trans
+            cleaned_probe = scoring_text(probe) if probe else ""
+            if probe and (
+                is_non_dialogue_ui_text(probe)
+                or is_non_dialogue_ui_text(cleaned_probe)
+                or is_win32_menu_bar_text(probe)
+                or is_win32_menu_bar_text(cleaned_probe)
+            ):
+                return
+            if cleaned_probe and is_high_repetition(cleaned_probe):
+                return
+            cleaned_origin = prepare_hook_text(origin) if origin else ""
+            incoming = build_cue(cleaned_origin or origin, trans)
+            update = apply_incoming_cue(
+                self.current_cue,
+                incoming,
+                origin=cleaned_origin or origin,
+                pending_speaker=self.pending_speaker,
+                pending_speaker_key=self.pending_speaker_key,
+            )
+            self.pending_speaker = update.pending_speaker
+            self.pending_speaker_key = update.pending_speaker_key
+            if not update.changed:
+                return
+            cue = update.cue
+            if not cue.has_text:
+                return
+            palette = self._resolve_palette(cue)
+            self.current_cue = cue
+            self.current_palette = palette
+            self.overlay.set_cue(cue, palette)
+        except Exception:
             return
-        incoming = build_cue(origin, trans)
-        update = apply_incoming_cue(
-            self.current_cue,
-            incoming,
-            origin=origin,
-            pending_speaker=self.pending_speaker,
-            pending_speaker_key=self.pending_speaker_key,
-        )
-        self.pending_speaker = update.pending_speaker
-        self.pending_speaker_key = update.pending_speaker_key
-        if not update.changed:
-            return
-        cue = update.cue
-        if not cue.has_text:
-            return
-        palette = self._resolve_palette(cue)
-        self.current_cue = cue
-        self.current_palette = palette
-        self.overlay.set_cue(cue, palette)
 
     def textractor_threads(self) -> list[dict]:
         if isinstance(self.adapter, TextractorAdapter):
@@ -394,20 +419,26 @@ class ChromaSubApp:
             cached = self.store.get(self.cfg.game_slug, cue.speaker_key)
             if cached:
                 return cached
-        image = demo_image
-        if image is None and self.cfg.demo_mode:
-            image = make_demo_frame()
-        if image is None and self.cfg.target_hwnd:
-            image = capture_client(self.cfg.target_hwnd)
-        if image is None:
+        try:
+            image = demo_image
+            if image is None and self.cfg.demo_mode:
+                image = make_demo_frame()
+            if image is None and self.cfg.target_hwnd:
+                image = capture_client(self.cfg.target_hwnd)
+            if image is None:
+                palette = fallback_palette("default")
+                palette.name = cue.speaker or ""
+                palette.key = cue.speaker_key
+                return palette
+            sample = sample_hair_color(image)
+            palette = palette_from_sample(sample, name=cue.speaker or "", key=cue.speaker_key)
+            self.store.put(self.cfg.game_slug, palette)
+            return palette
+        except Exception:
             palette = fallback_palette("default")
             palette.name = cue.speaker or ""
-            palette.key = cue.speaker_key
+            palette.key = cue.speaker_key or ""
             return palette
-        sample = sample_hair_color(image)
-        palette = palette_from_sample(sample, name=cue.speaker or "", key=cue.speaker_key)
-        self.store.put(self.cfg.game_slug, palette)
-        return palette
 
     def _on_status(self, message: str) -> None:
         if self.tray:

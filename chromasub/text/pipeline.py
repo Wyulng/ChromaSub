@@ -5,6 +5,7 @@ from typing import Optional
 
 from chromasub.models import SubtitleCue
 from chromasub.text.cleaner import (
+    is_non_dialogue_ui_text,
     is_speaker_only_text,
     normalize_speaker_key,
     parse_game_text,
@@ -114,6 +115,14 @@ def apply_incoming_cue(
     already carries ``【名字】`` always wins. ``pending_speaker`` is consumed
     as soon as that next dialogue line arrives.
     """
+    if origin and is_non_dialogue_ui_text(origin):
+        return DisplayUpdate(
+            cue=current,
+            pending_speaker=pending_speaker,
+            pending_speaker_key=pending_speaker_key,
+            changed=False,
+        )
+
     if is_speaker_only_update(incoming, origin):
         name, key = _speaker_only_name(incoming, origin)
         return DisplayUpdate(

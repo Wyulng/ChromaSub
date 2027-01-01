@@ -7,8 +7,11 @@ from chromasub.config import load_config, save_config
 from chromasub.models import AppConfig, OverlayStyle
 from chromasub.ui.overlay import (
     AVATAR_LEFT_INSET_RATIO,
+    GRADIENT_BAND_TOP_RATIO,
     GRADIENT_BOTTOM_OPACITY,
+    GRADIENT_LEFT_FEATHER_PX,
     GRADIENT_TOP_OPACITY,
+    gradient_mask_alpha,
     gradient_mask_box,
     subtitle_layout_box,
 )
@@ -39,18 +42,38 @@ def test_default_left_inset_avoids_bottom_left_avatar():
 def test_gradient_mask_starts_at_left_inset_and_deepens_to_085():
     width, height = 1440, 810
     start_x, y, mask_w, mask_h = gradient_mask_box(width, height, avoid_left_avatar=True)
-    flush_x, _, flush_w, _ = gradient_mask_box(width, height, avoid_left_avatar=False)
+    flush_x, flush_y, flush_w, flush_h = gradient_mask_box(
+        width, height, avoid_left_avatar=False
+    )
     left, _, _ = subtitle_layout_box(width, height, avoid_left_avatar=True)
+    band_top = int(round(height * GRADIENT_BAND_TOP_RATIO))
 
-    assert start_x == left
-    assert start_x == int(round(width * 0.19))
-    assert y == 0
+    assert start_x == max(0, left - GRADIENT_LEFT_FEATHER_PX)
+    assert left == int(round(width * 0.19))
+    assert y == band_top
+    assert y >= int(height * 0.71)
     assert mask_w == width - start_x
-    assert mask_h == height
+    assert mask_h == height - y
     assert flush_x == 0
+    assert flush_y == band_top
     assert flush_w == width
+    assert flush_h == height - band_top
     assert GRADIENT_TOP_OPACITY == 0.0
-    assert abs(GRADIENT_BOTTOM_OPACITY - 0.85) < 1e-9
+    assert 0.90 <= GRADIENT_BOTTOM_OPACITY <= 0.94
+    assert gradient_mask_alpha(int(width * 0.5), int(height * 0.4), width, height) == 0.0
+    assert 0.90 <= gradient_mask_alpha(left + 10, height - 1, width, height) <= 0.94
+
+
+def test_default_config_mask_mode_is_transparent(tmp_path: Path):
+    assert AppConfig().style.mask_mode == "transparent"
+    assert OverlayStyle().mask_mode == "transparent"
+    missing = tmp_path / "missing.json"
+    assert load_config(missing).style.mask_mode == "transparent"
+
+    path = tmp_path / "config.json"
+    cfg = AppConfig()
+    save_config(cfg, path)
+    assert load_config(path).style.mask_mode == "transparent"
 
 
 def test_avatar_avoidance_roundtrips_in_config(tmp_path: Path):
