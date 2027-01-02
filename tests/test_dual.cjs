@@ -556,3 +556,15 @@ try {
     delete Array.prototype.load;
 }
 console.log("manual hair color persistence, speaker isolation and reset passed");
+
+const paletteSource=source.slice(source.indexOf("function csPaletteForSpeaker("),source.indexOf("function csSaveLayerState("))
+    .replace(/%\[([\s\S]*?)\];/g,"{$1};").replace(/\bvoid\b/g,"undefined");
+const colorSource=source.slice(source.indexOf("function csSubtitleColor("),source.indexOf("function csScalarLength("));
+const colors={ChromaSub:{outlineColor:0x121218,glowColor:0x7a7a88},csIsBlank:t=>!t.trim()};
+const paletteApi=Function("global",paletteSource+colorSource+";return {csPaletteForSpeaker,csApplyPalette,csSubtitleColor};")(colors);
+paletteApi.csApplyPalette(paletteApi.csPaletteForSpeaker("  "));
+assert.equal(paletteApi.csSubtitleColor(),0);
+assert.equal(colors.ChromaSub.glowColor,0);
+paletteApi.csApplyPalette({outline:0x3a3f4a,glow:0xb8bcc8,narration:false});
+assert.equal(paletteApi.csSubtitleColor(),0x883936);
+console.log("black narration and named speaker fallback passed");

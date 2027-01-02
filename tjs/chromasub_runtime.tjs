@@ -37,8 +37,8 @@ global.ChromaSub.serial = 1;
 global.ChromaSub.smileyBits = "@SMILEY_BITS@";
 global.ChromaSub.smileyExtra = "@SMILEY_EXTRA@";
 global.ChromaSub.saved = %[];
-global.ChromaSub.outlineColor = 0x2A2724;
-global.ChromaSub.glowColor = 0x8A847C;
+global.ChromaSub.outlineColor = 0x000000;
+global.ChromaSub.glowColor = 0x000000;
 global.ChromaSub.hairColor = 0xD8D2C8;
 
 function csWinPathToStorage(p) {
@@ -761,7 +761,7 @@ function csSamplePortrait(speakerKey) {
 }
 
 function csPaletteForSpeaker(name) {
-    var pal = %[hair: 0xD8D2C8, outline: 0x2A2724, glow: 0x8A847C, narration: true, reason: "narration"];
+    var pal = %[hair: 0xD8D2C8, outline: 0x000000, glow: 0x000000, narration: true, reason: "narration"];
     if (global.csIsBlank(name)) return pal;
     var key = global.csNormalize(name);
     if (global.ChromaSub.cache[key] !== void) return global.ChromaSub.cache[key];
@@ -931,7 +931,7 @@ function csFontFace(lang) {
 
 function csSubtitleColor() {
     var c = global.ChromaSub.outlineColor;
-    if (c == 0x3A3F4A || c == 0x2A2724) return 0x883936;
+    if (c == 0x3A3F4A) return 0x883936;
     return c;
 }
 
@@ -1735,10 +1735,10 @@ function csOnSpeaker(name) {
         if (global.csIsBlank(name)) {
             global.ChromaSub.currentSpeaker = "";
             global.ChromaSub.currentKey = "";
-            pal = %[hair: 0xD8D2C8, outline: 0x2A2724, glow: 0x8A847C, narration: true, reason: "narration"];
+            pal = global.csPaletteForSpeaker(name);
             global.csApplyPalette(pal);
             global.csLog("drawName speaker=\"\" key=\"\" narration=true");
-            global.csLog("palette speaker=\"\" hair=#D8D2C8 outline=#2A2724 glow=#8A847C reason=narration");
+            global.csLog("palette speaker=\"\" hair=#D8D2C8 outline=#000000 glow=#000000 reason=narration");
         } else {
             global.ChromaSub.currentSpeaker = "" + name;
             global.ChromaSub.currentKey = global.csNormalize(name);

@@ -395,8 +395,8 @@ Palette fallback_palette(const std::string& kind) {
         p.glow = Rgb{0xB8, 0xBC, 0xC8};
     } else if (kind == "narration") {
         p.hair = Rgb{0xD8, 0xD2, 0xC8};
-        p.outline = Rgb{0x2A, 0x27, 0x24};
-        p.glow = Rgb{0x8A, 0x84, 0x7C};
+        p.outline = Rgb{0, 0, 0};
+        p.glow = Rgb{0, 0, 0};
     } else {
         p.hair = Rgb{0xC8, 0xD0, 0xDC};
         p.outline = Rgb{0x1E, 0x2A, 0x44};

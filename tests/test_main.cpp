@@ -123,6 +123,9 @@ static void test_outline_glow() {
     CHECK(sg <= 0.70f);
     CHECK(vg >= 0.80f);
 
+    auto narration = narration_palette();
+    CHECK(rgb_to_hex(narration.outline) == "#000000");
+    CHECK(rgb_to_hex(narration.glow) == "#000000");
     auto black = fallback_palette("black");
     auto silver = fallback_palette("silver");
     CHECK(contrast_ratio(black.outline, Rgb{255, 255, 255}) >= 4.5f);
