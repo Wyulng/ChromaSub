@@ -74,7 +74,6 @@ def main() -> int:
     required = [
         "kag.drawName",
         "messages[0]",
-        "nameLayer",
         "getMainPixel",
         "ChromaSub.shutdown",
         "ChromaSub.reload",
@@ -127,8 +126,10 @@ def main() -> int:
     # Dialogue body in 橘光柠水随想曲 is drawn on messages[0].textLayer.
     if "csWrapDrawText(ml.textLayer" not in text:
         fail("runtime must wrap ml.textLayer.drawText")
-    if "csWrapDrawText(ml.nameLayer" not in text:
-        fail("runtime must wrap ml.nameLayer.drawText")
+    if "csBadge(" in stripped or "csWrapDrawText(ml.nameLayer" not in text or "csUnwrapDrawText(ml.nameLayer" not in text:
+        fail("style and restore the bracketed name without a badge")
+    if "global.kag.__chromasubOrigDrawName incontextof global.kag" not in text:
+        fail("forward the original speaker label to the game")
     if "csWrapDrawText(ml.lineLayer" not in text:
         fail("runtime must keep ml.lineLayer.drawText as a compatibility fallback")
     if "csWrapDrawText(ml," not in text and 'csWrapDrawText(ml, pageTag' not in text:
@@ -139,8 +140,6 @@ def main() -> int:
         fail("csHookMessageLayer must wrap lineLayer once (duplicate lineLayer wrap is a bug)")
     if "csWrapDrawText(ml.textLayer" not in hook:
         fail("csHookMessageLayer must wrap textLayer")
-    if "csWrapDrawText(ml.nameLayer" not in hook:
-        fail("csHookMessageLayer must wrap nameLayer")
 
     if "piledCopy" not in text or "csCaptureLayer" not in text:
         fail("1x1 EnvGraphicLayer sampling must capture via piledCopy")
