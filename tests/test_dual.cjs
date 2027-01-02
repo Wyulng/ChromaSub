@@ -20,7 +20,7 @@ const mock = {
     csSubtitleLine:(_,text,y,size,stroke,color,lang)=>lines.push({text,y,size,stroke,color,lang})
 };
 Object.assign(mock,Function("global",modes+";return {csSecondary,csLanguageMode,csStyledMode,csFontFace}")(mock));
-Object.assign(mock, Function("global","int", paint+";return {csGlyphEntryText,csGlyphEntryX,csRowText,csStoreGlyph,csSubtitleWrap,csSubtitleLayout};")(mock,Math.trunc));
+Object.assign(mock, Function("global","int", paint+";return {csNativeFontLanguage,csGlyphEntryText,csGlyphEntryX,csRowText,csStoreGlyph,csSubtitleWrap,csSubtitleLayout};")(mock,Math.trunc));
 const layout = Function("global","int",paint+";return csSubtitlePaint;")(mock,Math.trunc);
 // Exercise the actual fill pass with prefixes of different widths.
 const inkCode=source.slice(source.indexOf("function csScalarLength("),source.indexOf("function csSubtitleLine("))
@@ -241,6 +241,44 @@ for(const main of [0,1,2]) for(const sub of [undefined,0,1,2]) {
     }
 }
 console.log("12 incremental language modes passed");
+
+// Two flush-left rows per language. Check every prefix, including
+// the time before a secondary glyph has arrived and after a menu swap.
+const nativeSets=[
+    ["源ノ角ゴシックB","思源黑体B","思源黑體B"],
+    ["ＭＳ Ｐゴシック","微软雅黑","微軟正黑體"],
+    ["Yu Gothic Medium","Microsoft YaHei UI Bold","Microsoft JhengHei UI"],
+    ["メイリオ","@宋体","新細明體"],
+    ["Noto Sans CJK JP","Noto Serif SC","Noto Sans CJK TC Black"],
+    ["SourceHanSerifJP-Bold","Source Han Sans CN","Source Han Sans TW"],
+    ["游明朝","仿宋_GB2312","標楷體"],
+    ["MS Mincho","SimHei","PMingLiU"],
+    ["IPAexゴシック",",得意黑","PingFang HK"],
+    ["ヒラギノ角ゴ ProN W6","等线","MingLiU_HKSCS"]
+];
+for(const set of nativeSets) set.forEach((face,lang)=>assert.equal(mock.csNativeFontLanguage(face),lang,face));
+for(const face of [undefined,null,"","Arial","Noto Sans CJK","Noto Sans CJK KR","Source Han Sans","Other,SimHei","Test宋体","|"])
+    assert.equal(mock.csNativeFontLanguage(face),-1,face);
+assert.equal(mock.csNativeFontLanguage(" ,@ｍｓ　明朝,SimHei"),0);
+const dualBody={font:{},fillRect(){}};
+for(const nativeFaces of nativeSets)
+for(const main of [0,1,2]) for(const sub of [0,1,2]) {
+    if(main===sub) continue;
+    mock.kag={languageType:main,subLanguageType:sub};
+    const expected=["","",""];
+    for(const r of [0,1,2,3]){
+        const lang=r<2?main:sub;
+        dualBody.font.face=nativeFaces[lang];
+        const text=r===1 && main===1?"意时间吧。":glyphs[lang].repeat(r%2?5:42);
+        for(let i=0;i<text.length;i++){
+            emit(dualBody,468+i*26,135+r*35.6,text[i],255);
+            expected[lang]+=text[i];
+            for(const which of [main,sub])
+                assert.equal(lines.filter(l=>l.lang===which).map(l=>l.text).join(""),expected[which]);
+        }
+    }
+}
+console.log("flush-left bilingual continuation rows stay in their original language");
 
 // A menu redraw can change languages without advancing the dialogue serial.
 mock.ChromaSub.enabled=true;
