@@ -5,6 +5,23 @@ from __future__ import annotations
 import pathlib
 import sys
 
+from fontTools.ttLib import TTFont
+
+
+def smiley_coverage(path: pathlib.Path) -> tuple[str, str]:
+    """Pack four BMP coverage bits per ASCII character; retain non-BMP scalars."""
+    bits = bytearray(0x10000 // 4)
+    extra = []
+    with TTFont(path) as font:
+        for code, name in sorted(font.getBestCmap().items()):
+            if not font.getGlyphID(name):
+                continue
+            if code < 0x10000:
+                bits[code >> 2] |= 1 << (code & 3)
+            else:
+                extra.append(chr(code))
+    return "".join(chr(65 + value) for value in bits), "".join(extra)
+
 
 def escape(data: str) -> str:
     out = []
@@ -32,6 +49,8 @@ def main() -> int:
     src = root / "tjs" / "chromasub_runtime.tjs"
     dst = root / "src" / "plugin" / "embed_tjs.h"
     text = src.read_text(encoding="utf-8")
+    bits, extra = smiley_coverage(root / "fonts" / "SmileySans-Oblique.ttf")
+    text = text.replace("@SMILEY_BITS@", bits).replace("@SMILEY_EXTRA@", extra)
     body = escape(text)
     dst.write_text(
         "#pragma once\n"

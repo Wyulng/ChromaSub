@@ -23,11 +23,22 @@ Object.assign(mock,Function("global",modes+";return {csSecondary,csLanguageMode,
 Object.assign(mock, Function("global","int", paint+";return {csGlyphEntryText,csGlyphEntryX,csRowText,csStoreGlyph,csSubtitleWrap,csSubtitleLayout};")(mock,Math.trunc));
 const layout = Function("global","int",paint+";return csSubtitlePaint;")(mock,Math.trunc);
 // Exercise the actual fill pass with prefixes of different widths.
-const inkCode=source.slice(source.indexOf("function csSubtitleInk("),source.indexOf("function csSubtitleLine("))
-    .replace("global.Layer.drawText incontextof layer","global.Layer.drawText");
+const inkCode=source.slice(source.indexOf("function csScalarLength("),source.indexOf("function csSubtitleLine("))
+    .replace("global.Layer.drawText incontextof layer","global.Layer.drawText")
+    .replaceAll(".substring(", ".substr(")
+    .replace(/#\(([\w.]+)\.charAt\(([^)]+)\)\)/g,"$1.charCodeAt($2)");
 const fills=[];
 const inkMock={...mock,Layer:{drawText:(x,y,t,c)=>{if(c===0xFFFFFF) fills.push([x,y]);}},csLog(){}};
-const ink=Function("global","int",inkCode+";return csSubtitleInk;")(inkMock,Math.trunc);
+const inkApi=Function("global","int",inkCode+";return {csScalarLength,csNeedsYaHei,csSetRunFont,csInkRun,csSubtitleInk};")(inkMock,Math.trunc);
+Object.assign(inkMock,inkApi);
+Object.assign(mock,inkApi);
+const ink=inkApi.csSubtitleInk;
+const {execFileSync}=require("node:child_process");
+const [bits,extra]=JSON.parse(execFileSync(process.platform==="win32"?"python":"python3",["-c",
+    "from pathlib import Path; from src.plugin.embed_tjs import smiley_coverage; import json; print(json.dumps(smiley_coverage(Path('fonts/SmileySans-Oblique.ttf'))))"
+],{cwd:__dirname+"/..",encoding:"utf8"}));
+mock.ChromaSub.smileyBits=bits;
+mock.ChromaSub.smileyExtra=extra;
 for(const text of ["「","「今天","「今天Live的气氛真好！」"]) {
     ink({font:{getTextWidth:t=>t.length*40}},400,168,text,47,3,0,1);
     assert.deepEqual(fills.at(-1),[400,168]);
@@ -47,6 +58,70 @@ assert.equal(mock.csFontFace(1),",得意黑");
 assert.equal(mock.csFontFace(0),"Yu Gothic");
 assert.equal(mock.csFontFace(2),"Microsoft JhengHei");
 console.log("fixed horizontal origins and per-language font selection passed");
+// Real font cmap, including the missing U+5D8C from the game.
+assert.equal(inkApi.csNeedsYaHei("嶌",0,1),true);
+assert.equal(inkApi.csNeedsYaHei("越",0,1),false);
+assert.equal(inkApi.csScalarLength(extra,0),2);
+assert.equal(inkApi.csNeedsYaHei(extra,0,2),false);
+const runFont={face:"original",bold:false,italic:false,height:24,
+    getTextWidth(t){return Array.from(t).length*(this.face==="微软雅黑"?43:40);}};
+const runLayer={font:runFont};
+const runs=[];
+inkMock.Layer.drawText=(x,y,t,c)=>{
+    if (c===0xffffff) runs.push([x,y,t,runFont.face,runFont.height,runFont.italic,runFont.bold]);
+};
+for (const prefix of ["嶌","嶌越","嶌越今天","嶌越今天Live"]) {
+    runs.length=0;
+    ink(runLayer,400,168,prefix,47,3,0x883936,1);
+    assert.deepEqual(runs[0],[400,168,"嶌","微软雅黑",43,true,true]);
+    if(prefix.length>1) assert.deepEqual(runs[1],[445,168,prefix.slice(1),",得意黑",47,false,true]);
+    assert.equal(runs.map(r=>r[2]).join(""),prefix);
+}
+for(const [x,y,size] of [[12,5,37],[400,88,33]]) {
+    runs.length=0;
+    ink(runLayer,x,y,"【嶌嶌越】",size,3,0x883936,1);
+    assert.deepEqual(runs.map(r=>r[2]),["【","嶌嶌","越】"]);
+    assert.equal(runs[1][3],"微软雅黑");
+    assert.equal(runs[2][3],",得意黑");
+}
+for (const lang of [0,2]) {
+    runs.length=0;
+    ink(runLayer,400,88,"嶌越",31,2,0x883936,lang);
+    assert.equal(runs.length,1);
+    assert.equal(runs[0][3],mock.csFontFace(lang));
+}
+runs.length=0;
+const mixed="嶌越".repeat(23);
+const mixedRows=mock.csSubtitleWrap(mixed,27,runLayer,47,1);
+assert.equal(mixedRows.join(""),mixed);
+assert.ok(mixedRows[0].length===27);
+for(const row of mixedRows) assert.ok(ink(runLayer,0,0,row,47,0,0,1,true)<=1200);
+const current='「最近我养成了习惯，会把有新发现或者觉得感动的瞬间记下来」';
+const wrapSC=t=>mock.csSubtitleWrap(t,27,runLayer,47,1);
+assert.deepEqual(wrapSC(current),[current]);
+const full='简'.repeat(23)+'，'+'简'.repeat(6);
+for(let n=1;n<=12;n++) assert.deepEqual(wrapSC(full+'字'.repeat(n)),[full,'字'.repeat(n)]);
+assert.deepEqual(wrapSC('简'.repeat(30)+'。字'),['简'.repeat(29),'简。字']);
+assert.deepEqual(wrapSC('简'.repeat(30)+extra.slice(0,2)),['简'.repeat(30),extra.slice(0,2)]);
+// Replay every prefix at primary and secondary sizes with proportional glyphs.
+for (const [lang,glyph] of [[0,'あ'],[2,'繁']]) for (const size of [31,44]) {
+    const font={getTextWidth(t){
+        assert.equal(this.face,mock.csFontFace(lang));
+        assert.equal(this.height,size);
+        return Array.from(t).reduce((w,c)=>w+(c==='i'?10:size),0);
+    }};
+    const prefix=glyph.repeat(Math.floor(1200/size)-3)+'、'+'i'.repeat(Math.floor((1200%size+2*size)/10));
+    const sentence=prefix+glyph.repeat(10);
+    for(let n=1;n<=sentence.length;n++){
+        const t=sentence.slice(0,n);
+        const rows=mock.csSubtitleWrap(t,Math.floor(1120/size),{font},size,lang);
+        assert.equal(rows.join(''),t);
+        assert.equal(rows[0],t.slice(0,prefix.length));
+    }
+}
+assert.equal(runs.length,0);
+assert.deepEqual([runFont.face,runFont.height,runFont.italic,runFont.bold],["original",24,false,false]);
+console.log("Smiley Sans cmap, mixed fallback, stable prefixes and measured wrapping passed");
 let total=0;
 function check(main,sub,primary,secondary) {
     const rows=[];
@@ -414,3 +489,32 @@ for(const enabled of [false,true,false,true]){
     assert.deepEqual(calls.splice(0),["clear",enabled?"on":"off","fore","back"]);
 }
 console.log("session shortcut toggle and redraw passed");
+
+// The game may place its name at the same height as the Japanese subtitle.
+const positionCode=source.slice(source.indexOf("function csRestoreNameTop("),source.indexOf("function csUnwrapDrawText(")).replace(/\bvoid\b/g,"undefined");
+const names=Function("global",positionCode+";return {place:csPositionName,restore:csRestoreNameTop};")(mock);
+mock.csRestoreNameTop=names.restore;
+mock.ChromaSub.enabled=true;
+for(const main of [0,1,2]) for(const sub of [undefined,0,1,2]) {
+    mock.kag={languageType:main,subLanguageType:sub};
+    const parent={};
+    const body={parent,width:1920,top:0};
+    const label={parent,width:792,height:51,top:80,left:450};
+    const message={nameLayer:label,textLayer:body};
+    names.place(message);
+    const adjusted=label.top;
+    names.place(message);
+    assert.equal(label.top,adjusted);
+    assert.ok(label.top+label.height+8<=body.top+88);
+    assert.equal(label.left,450);
+    names.restore(label);
+    assert.equal(label.top,80);
+    for (const width of [1280,1920]) {
+        body.width=width;
+        label.top=width===1280?80:15;
+        const native=label.top;
+        names.place(message);
+        assert.equal(label.top,native);
+    }
+}
+console.log("speaker spacing and native position restoration passed");

@@ -34,6 +34,8 @@ global.ChromaSub.cfg = %[
     colorOverrides: %[]
 ];
 global.ChromaSub.serial = 1;
+global.ChromaSub.smileyBits = "@SMILEY_BITS@";
+global.ChromaSub.smileyExtra = "@SMILEY_EXTRA@";
 global.ChromaSub.saved = %[];
 global.ChromaSub.outlineColor = 0x2A2724;
 global.ChromaSub.glowColor = 0x8A847C;
@@ -868,35 +870,77 @@ function csSubtitleColor() {
     return c;
 }
 
-function csSubtitleInk(layer, x, y, str, size, edge, col, language) {
-    if (str == "") return;
-    var oldFace=layer.font.face, oldBold=layer.font.bold, oldHeight=layer.font.height;
+function csScalarLength(str, i) {
+    var first = #(str.charAt(i));
+    if (first < 0xD800 || first > 0xDBFF || i+1 >= str.length) return 1;
+    var second = #(str.charAt(i+1));
+    return second >= 0xDC00 && second <= 0xDFFF ? 2 : 1;
+}
+
+function csNeedsYaHei(str, i, n) {
+    if (n == 2) return global.ChromaSub.smileyExtra.indexOf(str.substring(i,2)) < 0;
+    var code = #(str.charAt(i));
+    var mask = #(global.ChromaSub.smileyBits.charAt(code >> 2)) - 65;
+    return (mask & (1 << (code & 3))) == 0;
+}
+
+function csSetRunFont(font, language, size, fallback) {
+    font.face = fallback ? "微软雅黑" : global.csFontFace(language);
+    font.bold = true;
+    // Smiley is intrinsically oblique. Synthesize the slant only for YaHei.
+    font.italic = fallback;
+    font.height = fallback ? int(size * 0.91 + 0.5) : size;
+}
+
+function csInkRun(draw, x, y, str, edge, col) {
+    var strength=global.ChromaSub.cfg.glowStrength;
+    if (strength>0) {
+        var halo=global.ChromaSub.glowColor;
+        if (col==0x883936) halo=0xED8980;
+        draw(x,y,str,col,255,true,int(240*strength),halo,edge+3,0,0);
+    }
+    var d=int(edge*0.72+0.5);
+    for(var dx=-1;dx<=1;dx++) for(var dy=-1;dy<=1;dy++) {
+        if(dx==0 && dy==0) continue;
+        var off=(dx!=0 && dy!=0)?d:edge;
+        draw(x+dx*off,y+dy*off,str,col,255,true,0,0,0,0,0);
+    }
+    draw(x,y,str,0xFFFFFF,255,true,0,0,0,0,0);
+}
+
+function csSubtitleInk(layer, x, y, str, size, edge, col, language, measure=false) {
+    if (str == "") return 0;
+    var font=layer.font;
+    var oldFace=font.face, oldBold=font.bold, oldHeight=font.height, oldItalic=font.italic;
     var draw = global.Layer.drawText incontextof layer;
     try {
-        layer.font.face=global.csFontFace(language);
-        layer.font.bold=true;
-        layer.font.height=size;
-        if (language == 1 && !global.ChromaSub.faceLogged) {
-            global.csLog("SC face="+layer.font.face+" size="+size+" sampleWidth="+layer.font.getTextWidth("中文中文中文中文中文"));
-            global.ChromaSub.faceLogged=true;
+        var mixed = language == 1 && global.__csSmiley;
+        var start=0;
+        while (start < str.length) {
+            var end=str.length, fallback=false;
+            if (mixed) {
+                var n=global.csScalarLength(str,start);
+                fallback=global.csNeedsYaHei(str,start,n);
+                end=start+n;
+                while (end < str.length) {
+                    n=global.csScalarLength(str,end);
+                    if (global.csNeedsYaHei(str,end,n) != fallback) break;
+                    end+=n;
+                }
+            }
+            var run=str.substring(start,end-start);
+            global.csSetRunFont(font,language,size,fallback);
+            if (!measure) global.csInkRun(draw,x,y,run,edge,col);
+            if (measure || end < str.length) x+=font.getTextWidth(run);
+            // Allow for the overhang of the slanted outline at a face change.
+            if (end < str.length) x+=int(size * 0.045 + 0.5);
+            start=end;
         }
-        var strength=global.ChromaSub.cfg.glowStrength;
-        if (strength>0) {
-            var halo=global.ChromaSub.glowColor;
-            if (col==0x883936) halo=0xED8980;
-            draw(x,y,str,col,255,true,int(240*strength),halo,edge+3,0,0);
-        }
-        var d=int(edge*0.72+0.5);
-        for(var dx=-1;dx<=1;dx++) for(var dy=-1;dy<=1;dy++) {
-            if(dx==0 && dy==0) continue;
-            var off=(dx!=0 && dy!=0)?d:edge;
-            draw(x+dx*off,y+dy*off,str,col,255,true,0,0,0,0,0);
-        }
-        draw(x,y,str,0xFFFFFF,255,true,0,0,0,0,0);
     } catch (eDraw) {
-        layer.font.face=oldFace; layer.font.bold=oldBold; layer.font.height=oldHeight; throw eDraw;
+        font.face=oldFace; font.bold=oldBold; font.italic=oldItalic; font.height=oldHeight; throw eDraw;
     }
-    layer.font.face=oldFace; layer.font.bold=oldBold; layer.font.height=oldHeight;
+    font.face=oldFace; font.bold=oldBold; font.italic=oldItalic; font.height=oldHeight;
+    return x;
 }
 
 function csSubtitleLine(layer, str, y, size, edge, col, language) {
@@ -959,16 +1003,38 @@ function csStoreGlyph(row, x, text) {
     return true;
 }
 
-function csSubtitleWrap(line, limit) {
+function csSubtitleWrap(line, limit, layer=void, size=0, language=1) {
     var parts = [];
     var pos = 0;
     if (line == "") return parts;
+    // On the 1920-wide message layer, x=400..1600 leaves room for
+    // the outline and the advance indicator at x=1644.
+    var measure = layer !== void && typeof layer.font != "undefined" &&
+                  typeof layer.font.getTextWidth != "undefined";
     while (pos < line.length) {
         var end = pos + limit;
+        if (measure) {
+            // Probe the full remainder first, then find the longest fitting
+            // prefix. Measure with the same face changes as the paint pass.
+            var lo=pos, hi=line.length;
+            end=hi;
+            while (lo < hi) {
+                if (global.csSubtitleInk(layer,0,0,line.substring(pos,end-pos),size,0,0,language,true) <= 1200)
+                    lo=end;
+                else {
+                    hi=end-1;
+                    if (hi>pos && global.csScalarLength(line,hi-1)==2) hi--;
+                }
+                if (lo>=hi) break;
+                end=lo+int((hi-lo+1)/2);
+                if (end<hi && global.csScalarLength(line,end-1)==2) end++;
+            }
+            end=lo;
+        }
         if (end > line.length) end = line.length;
-        // Choose the break from the filled row alone. A moving minimum
-        // tail length used to move visible glyphs back up on every tick.
-        if (end < line.length) {
+        if (end < line.length && global.csScalarLength(line,end-1)==2) end--;
+        // Preserve phrase breaks only on layers without font metrics.
+        if (!measure && end < line.length) {
             for (var cut = end; cut > pos + int(limit * 0.75); cut--) {
                 if ("。！？、，；：!?,;".indexOf(line.charAt(cut - 1)) >= 0) {
                     end = cut;
@@ -979,6 +1045,8 @@ function csSubtitleWrap(line, limit) {
         while (end > pos + 1 && end < line.length &&
               ("。！？、，；：」』）》】…!?.,、".indexOf(line.charAt(end)) >= 0 ||
                "「『（【《".indexOf(line.charAt(end - 1)) >= 0)) end--;
+        if (end < line.length && global.csScalarLength(line,end-1)==2) end--;
+        if (end<=pos) end=pos+global.csScalarLength(line,pos);
         parts.add(line.substring(pos, end - pos));
         pos = end;
     }
@@ -1008,7 +1076,7 @@ function csSubtitleLayout(layer) {
     var scSub = sub == 1 && global.__csSmiley;
     if (scMain && cfg.fontSize <= 0) mainSize += 3;
     if (scSub) subSize += 2;
-    // Smiley Sans has 0.8em Han advances. Allow extra space for synthetic bold.
+    // Legacy estimates are used only when the layer lacks font metrics.
     var mainWidth = scMain ? 1310 : 1120;
     var subWidth = scSub ? 1310 : 1120;
     mainSize = global.csClamp(mainSize, 34, 48);
@@ -1017,19 +1085,19 @@ function csSubtitleLayout(layer) {
     // Reserve two secondary rows before either stream starts. Fitting one
     // language must not shift or resize the other as later glyphs arrive.
     var mainY = sub < 0 ? 88 : 168;
-    var mainParts = global.csSubtitleWrap(primary, mainLimit);
-    var subParts = global.csSubtitleWrap(secondary, subLimit);
+    var mainParts = global.csSubtitleWrap(primary, mainLimit, layer, mainSize, global.kag.languageType);
+    var subParts = global.csSubtitleWrap(secondary, subLimit, layer, subSize, sub);
     while (mainParts.count * (mainSize + 8) > 282 - mainY && mainSize > 22) {
         mainSize--;
-        mainParts = global.csSubtitleWrap(primary, int(mainWidth / mainSize));
+        mainParts = global.csSubtitleWrap(primary, int(mainWidth / mainSize), layer, mainSize, global.kag.languageType);
     }
     while (subParts.count * (subSize + 6) > 80 && subSize > 20) {
         subSize--;
-        subParts = global.csSubtitleWrap(secondary, int(subWidth / subSize));
+        subParts = global.csSubtitleWrap(secondary, int(subWidth / subSize), layer, subSize, sub);
     }
     if (sub >= 0 && subSize >= mainSize) {
         subSize = mainSize - 1;
-        subParts = global.csSubtitleWrap(secondary, int(subWidth / subSize));
+        subParts = global.csSubtitleWrap(secondary, int(subWidth / subSize), layer, subSize, sub);
     }
     var lines = [];
     var y = 88;
@@ -1415,9 +1483,35 @@ function csUnwrapLayerClear(layer) {
     } catch (e) {}
 }
 
+// Limelight can move its native name layer into the first styled row.
+// Keep the original position per physical page so swapping pages is safe.
+function csRestoreNameTop(name) {
+    if (typeof name.__csNameTop == "undefined" || name.__csNameTop === void) return;
+    name.top = name.__csNameTop;
+    name.__csNameTop = void;
+}
+
+function csPositionName(ml) {
+    var name = ml.nameLayer, body = ml.textLayer;
+    if (name === void || name === null) return;
+    if (!global.ChromaSub.enabled || !global.csStyledMode() || body === void ||
+        body.width != 1920 || name.width != 792 || name.parent !== body.parent) {
+        global.csRestoreNameTop(name);
+        return;
+    }
+    // The first body row starts at y=88. Leave room for the outline and glow.
+    var limit = body.top + 88 - name.height - 8;
+    if (limit < 0) limit = 0;
+    if (name.top <= limit) return;
+    if (typeof name.__csNameTop == "undefined" || name.__csNameTop === void)
+        name.__csNameTop = name.top;
+    name.top = limit;
+}
+
 function csUnwrapDrawText(layer) {
     if (layer === void || layer === null) return;
     try {
+        global.csRestoreNameTop(layer);
         if (layer.__chromasubOrigDrawText !== void) {
             layer.drawText = layer.__chromasubOrigDrawText;
         }
@@ -1530,6 +1624,7 @@ function csHookMessageLayer(ml, pageTag) {
         }
     } catch (e) {}
     try { if (ml.textLayer !== void) global.csWrapDrawText(ml.textLayer, pageTag + ".text"); } catch (eTx2) {}
+    try { global.csPositionName(ml); } catch (ePosition) {}
     try { if (ml.nameLayer !== void) global.csWrapDrawText(ml.nameLayer, pageTag + ".name"); } catch (eName) {}
     try { if (ml.lineLayer !== void) global.csWrapDrawText(ml.lineLayer, pageTag + ".line"); } catch (eT) {}
     try { global.csWrapDrawText(ml, pageTag + ".self"); } catch (eS) {}
