@@ -16,4 +16,27 @@ static const unsigned WM_CHROMASUB_PING = WM_APP + 0x356;
 
 static const unsigned CHROMASUB_PING_MAGIC = 0x43534231u;  // 'CSB1'
 static const wchar_t CHROMASUB_WNDCLASS[] = L"TVPMainWindow";
+static const wchar_t CHROMASUB_WNDCLASS_KR2[] = L"TTVPWindowForm";
+#ifdef _WIN64
+static const wchar_t CHROMASUB_DLL_NAME[] = L"chromasub_krkr64.dll";
+#else
 static const wchar_t CHROMASUB_DLL_NAME[] = L"chromasub_krkr.dll";
+#endif
+
+inline bool chromasub_is_main_wndclass(const wchar_t* cls) {
+    if (!cls) return false;
+    const wchar_t* a = CHROMASUB_WNDCLASS;
+    const wchar_t* b = CHROMASUB_WNDCLASS_KR2;
+    const wchar_t* p = cls;
+    while (*a && *p == *a) {
+        ++a;
+        ++p;
+    }
+    if (*a == 0 && *p == 0) return true;
+    p = cls;
+    while (*b && *p == *b) {
+        ++b;
+        ++p;
+    }
+    return *b == 0 && *p == 0;
+}

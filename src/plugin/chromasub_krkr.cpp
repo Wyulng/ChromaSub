@@ -18,6 +18,24 @@
 #include <unordered_map>
 #include <vector>
 
+static CONTEXT g_probeRecover{};
+static volatile LONG g_probeArmed = 0;
+static volatile LONG g_probeFaulted = 0;
+static PVOID g_probeVeh = nullptr;
+
+static LONG CALLBACK probe_veh(EXCEPTION_POINTERS* info) {
+    if (!info || InterlockedCompareExchange(&g_probeArmed, 0, 1) != 1) {
+        return EXCEPTION_CONTINUE_SEARCH;
+    }
+    InterlockedExchange(&g_probeFaulted, 1);
+    *info->ContextRecord = g_probeRecover;
+    return EXCEPTION_CONTINUE_EXECUTION;
+}
+
+static void ensure_probe_veh() {
+    if (!g_probeVeh) g_probeVeh = AddVectoredExceptionHandler(1, probe_veh);
+}
+
 // Live-verified Kirikiri Z ABI, matching uploads/chromasub_probe.cpp:
 //   QueryFunctionsByNarrowString: __cdecl, 'this' as the first stack argument
 //   TJSAllocVariantString / TVPExecuteScript: __stdcall
@@ -119,11 +137,159 @@ static bool is_readable_addr(uintptr_t addr) {
     return true;
 }
 
+static bool module_has_v2link(HMODULE hm) {
+    return GetProcAddress(hm, "V2Link") || GetProcAddress(hm, "V2Link@4");
+}
+
+static bool is_chromasub_module(HMODULE hm) {
+    wchar_t path[MAX_PATH] = {};
+    DWORD n = GetModuleFileNameW(hm, path, MAX_PATH);
+    if (!n || n >= MAX_PATH) return false;
+    const wchar_t* base = path;
+    for (DWORD i = 0; i < n; ++i) {
+        if (path[i] == L'\\' || path[i] == L'/') base = path + i + 1;
+    }
+    return _wcsicmp(base, L"chromasub_krkr.dll") == 0 || _wcsicmp(base, L"chromasub_krkr64.dll") == 0;
+}
+
+static bool is_exec_section_addr(HMODULE mod, uintptr_t addr) {
+    auto* dos = (IMAGE_DOS_HEADER*)mod;
+    if (!mod || dos->e_magic != IMAGE_DOS_SIGNATURE) return false;
+    auto* nt = (IMAGE_NT_HEADERS*)((uint8_t*)mod + dos->e_lfanew);
+    auto* sec = IMAGE_FIRST_SECTION(nt);
+    uintptr_t base = (uintptr_t)mod;
+    for (WORD i = 0; i < nt->FileHeader.NumberOfSections; ++i) {
+        if (!(sec[i].Characteristics & IMAGE_SCN_MEM_EXECUTE)) continue;
+        uintptr_t start = base + sec[i].VirtualAddress;
+        size_t len = sec[i].Misc.VirtualSize ? sec[i].Misc.VirtualSize : sec[i].SizeOfRawData;
+        if (addr >= start && addr < start + len) return true;
+    }
+    return false;
+}
+
+static bool plausible_method_start(uintptr_t addr) {
+    if (!is_readable_addr(addr)) return false;
+    const uint8_t* b = (const uint8_t*)addr;
+#ifdef _WIN64
+    // Official 64-bit Kirikiri Z exporter methods save rdi/r12-r15 before the frame.
+    if (b[0] == 0x40 && b[1] == 0x57 && b[2] == 0x41 && b[3] == 0x54 && b[4] == 0x41 && b[5] == 0x55 &&
+        b[6] == 0x41 && b[7] == 0x56)
+        return true;
+    return false;
+#else
+    // Official 32-bit Kirikiri Z MSVC builds use an SEH frame on exporter methods.
+    if (b[0] == 0x55 && b[1] == 0x8B && b[2] == 0xEC && b[3] == 0x6A && b[4] == 0xFF) return true;
+    return false;
+#endif
+}
+
+static bool looks_like_exporter(uintptr_t p, uintptr_t exeBase, size_t exeSize) {
+    if ((p & (sizeof(void*) - 1)) != 0) return false;
+    if (!is_readable_addr(p)) return false;
+    uintptr_t vt = *(uintptr_t*)p;
+    if (!is_in_module(vt, exeBase, exeSize) || !is_readable_addr(vt)) return false;
+    HMODULE exe = (HMODULE)exeBase;
+    if (is_exec_section_addr(exe, vt)) return false;
+    uintptr_t fn0 = *(uintptr_t*)vt;
+    uintptr_t fn1 = *(uintptr_t*)(vt + sizeof(void*));
+    if ((fn0 & 1) || (fn1 & 1)) return false;
+    if (!is_in_module(fn0, exeBase, exeSize) || !is_in_module(fn1, exeBase, exeSize)) return false;
+    if (fn0 == fn1) return false;
+    if (!is_exec_section_addr(exe, fn0) || !is_exec_section_addr(exe, fn1)) return false;
+    if (!plausible_method_start(fn0) || !plausible_method_start(fn1)) return false;
+    return is_code_addr(fn0) && is_code_addr(fn1);
+}
+
+static bool call_near_export_init(HMODULE exe, uint8_t* start, size_t off) {
+    for (size_t back = 1; back <= 16 && off >= back; ++back) {
+        size_t at = off - back;
+        if (start[at] != 0xE8) continue;
+        int32_t rel = *(int32_t*)(start + at + 1);
+        uint8_t* target = start + at + 5 + rel;
+        if (!is_exec_section_addr(exe, (uintptr_t)target) || !is_code_addr((uintptr_t)target)) continue;
+        typedef void (*fn_Init)();
+        ((fn_Init)target)();
+        logf("Initialized export table via TVPInitExportFuncs=%p", target);
+        return true;
+    }
+    return false;
+}
+
+static void* init_export_table(uintptr_t exporter, HMODULE exe) {
+    auto* dos = (IMAGE_DOS_HEADER*)exe;
+    auto* nt = (IMAGE_NT_HEADERS*)((uint8_t*)exe + dos->e_lfanew);
+    auto* sec = IMAGE_FIRST_SECTION(nt);
+    for (WORD i = 0; i < nt->FileHeader.NumberOfSections; ++i) {
+        if (!(sec[i].Characteristics & IMAGE_SCN_MEM_EXECUTE)) continue;
+        uint8_t* start = (uint8_t*)exe + sec[i].VirtualAddress;
+        size_t len = sec[i].Misc.VirtualSize;
+        if (len < 8) continue;
+#ifdef _WIN64
+        for (size_t off = 0; off + 7 <= len; ++off) {
+            if (start[off] != 0x48 || start[off + 1] != 0x8D) continue;
+            uint8_t modrm = start[off + 2];
+            if (modrm != 0x05 && modrm != 0x0D && modrm != 0x15) continue;
+            int32_t disp = *(int32_t*)(start + off + 3);
+            uintptr_t target = (uintptr_t)(start + off + 7 + disp);
+            if (target != exporter) continue;
+            if (call_near_export_init(exe, start, off)) return (void*)exporter;
+        }
+#else
+        uint32_t imm = (uint32_t)exporter;
+        for (size_t off = 0; off + 5 <= len; ++off) {
+            if (*(uint32_t*)(start + off + 1) != imm) continue;
+            if (start[off] != 0xB8 && start[off] != 0x68) continue;
+            if (call_near_export_init(exe, start, off)) return (void*)exporter;
+        }
+#endif
+    }
+    logf("TVPInitExportFuncs not found");
+    return nullptr;
+}
+
+static void* probe_exporter(uintptr_t p, int hits, int pluginCount) {
+    const char* probeName = "iTJSDispatch2 * ::TVPGetScriptDispatch()";
+    void* probeFn = nullptr;
+    uintptr_t vt = *(uintptr_t*)p;
+    uintptr_t fn0 = *(uintptr_t*)vt;
+    uintptr_t fn1 = *(uintptr_t*)(vt + sizeof(void*));
+    logf("Probe begin exporter=%p vt=%p fn0=%p fn1=%p", (void*)p, (void*)vt, (void*)fn0, (void*)fn1);
+    bool ok = call_query_narrow((void*)p, &probeName, &probeFn, 1);
+    logf("Candidate exporter=%p (hits=%d/%d) queryOk=%d fn=%p fault=%d",
+         (void*)p, hits, pluginCount, ok ? 1 : 0, probeFn, (int)g_probeFaulted);
+    if (ok && probeFn && is_exec_section_addr(GetModuleHandleW(nullptr), (uintptr_t)probeFn)) return (void*)p;
+    return nullptr;
+}
+
+static void collect_exe_pointers(HMODULE hm, uintptr_t exeBase, size_t exeSize,
+                                 std::vector<uintptr_t>& seen) {
+    auto* pdos = (IMAGE_DOS_HEADER*)hm;
+    if (pdos->e_magic != IMAGE_DOS_SIGNATURE) return;
+    auto* pnt = (IMAGE_NT_HEADERS*)((uint8_t*)hm + pdos->e_lfanew);
+    auto* sec = IMAGE_FIRST_SECTION(pnt);
+    const size_t stride = sizeof(void*);
+    for (WORD i = 0; i < pnt->FileHeader.NumberOfSections; ++i) {
+        if (!(sec[i].Characteristics & IMAGE_SCN_MEM_WRITE)) continue;
+        uint8_t* start = (uint8_t*)hm + sec[i].VirtualAddress;
+        size_t len = sec[i].Misc.VirtualSize;
+        if (len > 0x100000) len = 0x100000;
+        for (size_t off = 0; off + stride <= len; off += stride) {
+            uintptr_t val = *(uintptr_t*)(start + off);
+            if ((val & (stride - 1)) == 0 && is_in_module(val, exeBase, exeSize)) {
+                seen.push_back(val);
+            }
+        }
+    }
+    std::sort(seen.begin(), seen.end());
+    seen.erase(std::unique(seen.begin(), seen.end()), seen.end());
+}
+
 static void* find_exporter() {
     HMODULE hExe = GetModuleHandleW(nullptr);
     if (!hExe) return nullptr;
 
     fn_GetExp direct = (fn_GetExp)GetProcAddress(hExe, "TVPGetFunctionExporter");
+    if (!direct) direct = (fn_GetExp)GetProcAddress(hExe, "_TVPGetFunctionExporter@0");
     if (direct) {
         logf("Found TVPGetFunctionExporter via direct export");
         return direct();
@@ -133,12 +299,12 @@ static void* find_exporter() {
     auto* nt = (IMAGE_NT_HEADERS*)((uint8_t*)hExe + dos->e_lfanew);
     uintptr_t exeBase = (uintptr_t)hExe;
     size_t exeSize = nt->OptionalHeader.SizeOfImage;
-    logf("Main exe base=0x%08x size=0x%x (no exporter export)", (unsigned)exeBase, (unsigned)exeSize);
+    logf("Main exe base=%p size=0x%x (no exporter export)", (void*)exeBase, (unsigned)exeSize);
 
     HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPMODULE, GetCurrentProcessId());
     if (snap == INVALID_HANDLE_VALUE) return nullptr;
 
-    std::unordered_map<uint32_t, int> counts;
+    std::unordered_map<uintptr_t, int> counts;
     int pluginCount = 0;
 
     MODULEENTRY32W me;
@@ -147,30 +313,14 @@ static void* find_exporter() {
         do {
             HMODULE hm = me.hModule;
             if (!hm || hm == hExe) continue;
-            if (!GetProcAddress(hm, "V2Link")) continue;
+            if (is_chromasub_module(hm)) continue;
+            if (!module_has_v2link(hm)) continue;
             pluginCount++;
             if (pluginCount > 8) break;
 
-            auto* pdos = (IMAGE_DOS_HEADER*)hm;
-            if (pdos->e_magic != IMAGE_DOS_SIGNATURE) continue;
-            auto* pnt = (IMAGE_NT_HEADERS*)((uint8_t*)hm + pdos->e_lfanew);
-            auto* sec = IMAGE_FIRST_SECTION(pnt);
-            std::vector<uint32_t> seen;
-            for (WORD i = 0; i < pnt->FileHeader.NumberOfSections; ++i) {
-                if (!(sec[i].Characteristics & IMAGE_SCN_MEM_WRITE)) continue;
-                uint8_t* start = (uint8_t*)hm + sec[i].VirtualAddress;
-                size_t len = sec[i].Misc.VirtualSize;
-                if (len > 0x100000) len = 0x100000;
-                for (size_t off = 0; off + 4 <= len; off += 4) {
-                    uint32_t val = *(uint32_t*)(start + off);
-                    if ((val & 3) == 0 && is_in_module(val, exeBase, exeSize)) {
-                        seen.push_back(val);
-                    }
-                }
-            }
-            std::sort(seen.begin(), seen.end());
-            seen.erase(std::unique(seen.begin(), seen.end()), seen.end());
-            for (uint32_t v : seen) counts[v]++;
+            std::vector<uintptr_t> seen;
+            collect_exe_pointers(hm, exeBase, exeSize, seen);
+            for (uintptr_t v : seen) counts[v]++;
         } while (Module32NextW(snap, &me));
     }
     CloseHandle(snap);
@@ -180,27 +330,52 @@ static void* find_exporter() {
     if (threshold <= 0) threshold = 1;
     for (auto& kv : counts) {
         if (kv.second < threshold) continue;
-        uintptr_t p = kv.first;
-        if (!is_readable_addr(p)) continue;
-        uintptr_t vt = *(uintptr_t*)p;
-        if (!is_in_module(vt, exeBase, exeSize) || !is_readable_addr(vt)) continue;
-        uintptr_t fn0 = *(uintptr_t*)vt;
-        uintptr_t fn1 = *(uintptr_t*)(vt + 4);
-        if (!is_in_module(fn0, exeBase, exeSize) || !is_in_module(fn1, exeBase, exeSize)) continue;
-        if (!is_code_addr(fn0) || !is_code_addr(fn1)) continue;
-
-        const char* probeName = "iTJSDispatch2 * ::TVPGetScriptDispatch()";
-        void* probeFn = nullptr;
-        bool ok = call_query_narrow((void*)p, &probeName, &probeFn, 1);
-        logf("Candidate exporter=0x%08x (hits=%d/%d) queryOk=%d fn=%p",
-             (unsigned)p, kv.second, pluginCount, ok ? 1 : 0, probeFn);
-        if (ok && probeFn) return (void*)p;
+        if (!looks_like_exporter(kv.first, exeBase, exeSize)) continue;
+        if (void* found = probe_exporter(kv.first, kv.second, pluginCount)) return found;
     }
+
+    auto* esec = IMAGE_FIRST_SECTION(nt);
+    const size_t stride = sizeof(void*);
+    int probed = 0;
+    for (WORD i = 0; i < nt->FileHeader.NumberOfSections; ++i) {
+        if (!(esec[i].Characteristics & IMAGE_SCN_MEM_WRITE)) continue;
+        uint8_t* start = (uint8_t*)hExe + esec[i].VirtualAddress;
+        size_t len = esec[i].Misc.VirtualSize;
+        if (len > 0x100000) len = 0x100000;
+        for (size_t off = 0; off + stride <= len; off += stride) {
+            uintptr_t slot = (uintptr_t)(start + off);
+            uintptr_t val = *(uintptr_t*)slot;
+            uintptr_t cands[2] = {slot, val};
+            for (uintptr_t p : cands) {
+                if (!looks_like_exporter(p, exeBase, exeSize)) continue;
+                if (++probed > 8) break;
+                if (void* found = probe_exporter(p, 1, pluginCount)) {
+                    logf("Found exporter by scanning main module");
+                    return found;
+                }
+                if (void* inited = init_export_table(p, hExe)) {
+                    if (void* found = probe_exporter((uintptr_t)inited, 1, pluginCount)) {
+                        logf("Found exporter by scanning main module");
+                        return found;
+                    }
+                }
+                logf("Stopping exporter scan after first structured candidate");
+                return nullptr;
+            }
+            if (probed > 32) break;
+        }
+        if (probed > 32) break;
+    }
+    logf("Main-module scan probed %d candidates", probed);
     return nullptr;
 }
 
 static bool resolve_apis() {
-    g_exporter = find_exporter();
+    g_exporter = nullptr;
+    for (int attempt = 0; attempt < 3 && !g_exporter; ++attempt) {
+        g_exporter = find_exporter();
+        if (!g_exporter) Sleep(100);
+    }
     if (!g_exporter) {
         logf("ERROR: Could not locate iTVPFunctionExporter");
         return false;
@@ -350,7 +525,16 @@ static bool run_runtime() {
     const auto path = chromasub::log_path() + ".ready";
     if (!DeleteFileA(path.c_str()) && GetLastError() != ERROR_FILE_NOT_FOUND) return false;
     if (!exec_tjs_utf8(build_boot_script())) return false;
-    if (GetFileAttributesA(path.c_str()) != INVALID_FILE_ATTRIBUTES) return true;
+    if (GetFileAttributesA(path.c_str()) != INVALID_FILE_ATTRIBUTES) {
+        FILE* f = fopen(path.c_str(), "rb");
+        char buf[16] = {};
+        if (f) {
+            fread(buf, 1, sizeof(buf) - 1, f);
+            fclose(f);
+        }
+        logf("TJS receipt=%s", buf[0] ? buf : "(empty)");
+        return true;
+    }
     logf("No TJS receipt: see plugin.log.tjs");
     return false;
 }
@@ -498,7 +682,7 @@ static BOOL CALLBACK EnumWinCb(HWND hwnd, LPARAM lp) {
         if (pid != GetCurrentProcessId()) return TRUE;
         wchar_t cls[128] = {};
         GetClassNameW(hwnd, cls, 127);
-        if (wcscmp(cls, CHROMASUB_WNDCLASS) == 0) {
+        if (chromasub_is_main_wndclass(cls)) {
             *(HWND*)lp = hwnd;
             return FALSE;
         }
@@ -553,7 +737,7 @@ static DWORD WINAPI InitThread(LPVOID) {
         if (!resolve_apis()) return 1;
         HWND hwnd = find_main_window();
         if (!hwnd) {
-            logf("ERROR: TVPMainWindow not found");
+            logf("ERROR: Kirikiri main window not found");
             return 1;
         }
         if (!subclass_window(hwnd)) return 1;

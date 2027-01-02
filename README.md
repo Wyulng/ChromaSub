@@ -1,8 +1,10 @@
 # ChromaSub
 
-**ChromaSub** 是面向 32 位 Kirikiri 2 / Kirikiri Z 视觉小说的进程内字幕样式插件。它不改游戏目录、不替换 `lllj_zh.exe` / `lllj_zh.dll`，也不再使用外部 Textractor + PySide6 叠加层。插件注入后直接改写对话消息层的文字描边、微光与字号，并保留游戏原来的深蓝半透明对话框背景。
+**ChromaSub** 是面向 Kirikiri 2 / Kirikiri Z 视觉小说的进程内字幕样式插件。它不改游戏目录、不替换 `lllj_zh.exe` / `lllj_zh.dll`，也不再使用外部 Textractor + PySide6 叠加层。插件注入后直接改写对话消息层的文字描边、微光与字号，并保留游戏原来的深蓝半透明对话框背景。
 
-**English overview.** ChromaSub is a native 32-bit in-process plugin for Kirikiri 2 / Kirikiri Z. A static MinGW loader injects `chromasub_krkr.dll` into a running `TVPMainWindow` process (or launches the game first). The DLL discovers `iTVPFunctionExporter*`, subclasses the main window, and runs an embedded TJS2 runtime on the UI thread. Dialogue text is restyled in place (Style A: white fill, hair-colored dark outline, restrained glow). Game files stay untouched.
+引擎加载和游戏字幕排版分开计算。官方发行引擎能注入并执行 TJS，不等于每个游戏的字幕都能按《橘光柠水随想曲》的布局显示。
+
+**English overview.** ChromaSub is a native in-process plugin for Kirikiri 2 / Kirikiri Z. A loader injects a matching 32-bit or 64-bit DLL into a running Kirikiri window (or launches the game first). The DLL discovers `iTVPFunctionExporter*`, subclasses the main window, and runs an embedded TJS2 runtime on the UI thread. Dialogue restyling is verified on 橘光柠水随想曲. Official engine load success is recorded separately from game subtitle layout. Game files stay untouched.
 
 ## 为什么改成进程内插件
 
@@ -16,19 +18,20 @@
 ## 架构
 
 ```text
-chromasub_loader.exe  (32-bit, static)
+chromasub_loader.exe / chromasub_loader64.exe
         │  --attach / --pid / --launch / --reload / --detach
         ▼
-目标进程 limelight_lj.exe 等 32-bit Kirikiri
+目标进程：位数匹配的 Kirikiri 主窗口
         │  LoadLibrary 注入，零游戏目录改动
         ▼
-chromasub_krkr.dll
+chromasub_krkr.dll / chromasub_krkr64.dll
         ├─ 查找 iTVPFunctionExporter*
-        │    1) GetProcAddress(exe, "TVPGetFunctionExporter")
-        │    2) 若主程序无导出表：扫描带 V2Link 的插件可写节，取指向主模块且 vtable[0..1] 落在 .text 的指针交集
+        │    1) GetProcAddress：TVPGetFunctionExporter 或 _TVPGetFunctionExporter@0
+        │    2) 若主程序无导出表：先扫描已加载的 V2Link 插件，再扫描主模块
+        │    3) 官方最小宿主若导出表尚未初始化，调用引擎内部的导出表初始化后再查询
         ├─ QueryFunctionsByNarrowString 解析 TJS API
-        │    （Kirikiri Z ABI：__cdecl，this 作为第一个栈参数）
-        ├─ 子类化 TVPMainWindow，用 WM_APP 把 TJS 执行限制在 UI 线程
+        │    （Kirikiri Z ABI：__cdecl，this 作为第一个栈参数；官方 KR2 2.32 r2 实测可用）
+        ├─ 子类化 TVPMainWindow 或 Kirikiri 2 的 TTVPWindowForm，用 WM_APP 把 TJS 执行限制在 UI 线程
         └─ 嵌入 chromasub_runtime.tjs
              ├─ 跟踪说话人 / 旁白
              ├─ 挂钩 messages[0].textLayer（lineLayer 与消息层自身作兼容回退）
@@ -41,7 +44,7 @@ chromasub_krkr.dll
 - `config.json`：开关、描边 / 微光强度、字号、角色颜色覆盖
 - `plugin.log` 记录原生组件的启动与重载结果。
 - `plugin.log.tjs` 记录最近 64 条脚本事件，包括说话人、取色结果和各文字层首次绘制。出现 `runtime installed` 表示正文层已安装。翻页后检查 `draw fore.text` 或 `draw back.text`。
-- `plugin.log.ready` 为运行时确认文件。旧版外部字幕配置请先备份，再使用本项目的配置字段。已绘制的文字通常从下一句开始更新。
+- `plugin.log.ready` 为运行时确认文件。内容为 `ready` 表示对话挂钩已安装；内容为 `engine` 表示 TJS 已执行，但当前宿主没有完成对话挂钩。旧版外部字幕配置请先备份，再使用本项目的配置字段。已绘制的文字通常从下一句开始更新。
 
 ## 交叉编译
 
@@ -50,24 +53,29 @@ chromasub_krkr.dll
 ```bash
 sudo apt-get install -y mingw-w64 g++ make python3
 make windows
+make windows64
 ```
 
 产物：
 
 - `dist/chromasub_krkr.dll`
 - `dist/chromasub_loader.exe`
+- `make windows64` 另产出 `dist/chromasub_krkr64.dll` 与 `dist/chromasub_loader64.exe`
 
-两者都使用 `i686-w64-mingw32-g++ -static -static-libgcc -static-libstdc++`，在 Windows 上不依赖 MinGW 运行库。请把这两个文件放在同一目录。
+32 位产物使用 `i686-w64-mingw32-g++`，64 位产物使用 `x86_64-w64-mingw32-g++`。请把对应位数的 loader 和 DLL 放在同一目录。
 
 ## Windows 使用
 
 先启动游戏，或让 loader 代为启动。不要把 DLL 复制进游戏目录去替换原文件。
 
 ```bat
-:: 附加到已经打开的 32 位 Kirikiri 窗口（自动寻找 TVPMainWindow）
+:: 附加到已经打开的 32 位 Kirikiri 窗口（TVPMainWindow 或 Kirikiri 2 的 TTVPWindowForm）
 chromasub_loader.exe --attach
 
-:: 指定 PID
+:: 64 位 Kirikiri Z 使用对应位数的 loader
+chromasub_loader64.exe --attach
+
+:: 指定 PID。64 位进程改用 chromasub_loader64.exe
 chromasub_loader.exe --pid 1234
 
 :: 启动游戏 / 启动器，等待 TVPMainWindow 与插件就绪后自动附加
@@ -75,9 +83,11 @@ chromasub_loader.exe --launch "D:\Games\Limelight\lllj_zh.exe"
 
 :: 修改 %APPDATA%\ChromaSub\config.json 后热重载
 chromasub_loader.exe --reload
+chromasub_loader64.exe --reload
 
 :: 恢复原 TJS 方法与窗口过程并卸载 DLL
 chromasub_loader.exe --detach
+chromasub_loader64.exe --detach
 ```
 
 《橘光柠水随想曲》可用 `--launch` 指向汉化启动器；loader 会等待真正的 `TVPMainWindow`（通常是 32 位 `limelight_lj.exe`）再注入。
@@ -119,6 +129,10 @@ chromasub_loader.exe --detach
 
 ## 橘光柠水随想曲的单语和双语排版
 
+下面是 2027-01-02 在《橘光柠水随想曲》里拍到的样式字幕。这张图只证明这个游戏的排版，不代表其他 Kirikiri 游戏也会按同样布局显示。
+
+![《橘光柠水随想曲》中的样式字幕](docs/limelight-styled-subtitle.png)
+
 汉化版的日语、简体中文、繁体中文都可作主语言。副语言选“无”或与主语言相同时只绘制主语言。两种语言不同时，副语言在上、主语言放大在下。用游戏的 X 键交换主次。切换语言会重建字符缓存。
 
 - 说话人保留游戏原生的【名字】和位置，沿用主字幕字体、描边与微光，不添加底图。1920 像素宽的剧情正文层使用白字、角色色描边和微光。日语使用 Yu Gothic，简中使用[得意黑 v2.0.1](https://github.com/atelier-anchor/smiley-sans/releases/tag/v2.0.1)（随 DLL 保留同目录下的 `fonts/` 文件夹及 SIL OFL 1.1 许可证，仅在游戏进程内加载，加载失败时使用微软雅黑），繁中使用 Microsoft JhengHei。正文栏相对整个画面水平居中，逐字显示时每行从固定左边界向右追加，双语模式预留两行副字幕空间，句末不重新居中，简中得意黑加粗，默认主字幕增大 3 像素、副字幕增大 2 像素。
@@ -126,6 +140,22 @@ chromasub_loader.exe --detach
 - 主副语言的起始字号范围分别为 34–48、26–34。长句会缩小以留出按钮区域。outlineStrength 调整主语言描边，副语言使用 2 个内部像素。glowStrength 为零时关闭微光。
 - 插件保留游戏逐字输出的间隔，关闭临时小字的淡入效果。排版按实测的行起点、缩进和字距还原。其他版本补丁、特殊排版或非标准字距可能需要重新校准。
 - 用 Node.js 运行 `node tests/test_dual.cjs` 检查 12 种设置及流式绘制逻辑。字体和颜色仍需在游戏中检查。
+
+## 官方引擎兼容
+
+2027-01-02 用官网仍可下载的官方包实测。下面只表示该官方引擎能加载插件并执行 TJS。字幕排版仍只对《橘光柠水随想曲》负责。
+
+| 官方版本 | 位数 | 引擎加载 | 说明 |
+| --- | --- | --- | --- |
+| Kirikiri 2.32 r2 | 32 | 通过 | 直接导出 `TVPGetFunctionExporter`，窗口类 `TTVPWindowForm` |
+| Kirikiri Z 1.0.0.1 | 32 | 通过 | 直接导出 `_TVPGetFunctionExporter@0` |
+| Kirikiri Z 1.1.0.2、1.2.0.3 | 32 | 通过 | 无公开导出，扫描主模块并初始化导出表 |
+| Kirikiri Z 1.3.0.4、1.3.1.5、1.3.2.6、1.3.3.7、1.4.0.8 | 32 / 64 | 通过 | 64 位需 `chromasub_loader64.exe` 与 `chromasub_krkr64.dll` |
+| Kirikiri 2.32 r1、2.31、2.30、2.28、2.22 及更早 | — | 未验证 | 本次没有核到可下载的官方二进制 |
+
+官方最小 TJS 宿主没有 `global.kag`，回执为 `engine`。官方 KAG3 宿主能出现 `global.kag`，但官方 KAG 没有 `drawName`，运行时不会安装对话挂钩。这两项都不算游戏排版通过。
+
+英文镜像上的 `kr2_232r2.zip` 大小与官方记录不符，未用作样本。Kirikiri Z 测试包、月度包和 Ver.2 不在本次官方正式版范围内。
 
 ## 测试
 
@@ -141,14 +171,14 @@ make test
 - TJS2 运行时静态语法与结构检查
 - 窗口消息与核心 C++ 逻辑
 
-GitHub Actions 在 `ubuntu-latest` 上安装 `mingw-w64`，交叉编译 32 位 DLL / EXE，并运行上述测试。
+GitHub Actions 在 `ubuntu-latest` 上安装 `mingw-w64`，交叉编译 32 位和 64 位 DLL / EXE，并运行上述测试。
 
 ## 项目结构
 
 ```text
 src/common/          发色、描边、配置、JSON、异体字（可在 Linux 上单测）
-src/plugin/          chromasub_krkr.dll
-src/loader/          chromasub_loader.exe
+src/plugin/          chromasub_krkr.dll / chromasub_krkr64.dll
+src/loader/          chromasub_loader.exe / chromasub_loader64.exe
 tjs/                 嵌入 DLL 的 TJS2 运行时
 tests/               单元测试
 config.example.json

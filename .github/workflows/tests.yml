@@ -19,6 +19,9 @@ jobs:
       - name: Cross-compile 32-bit plugin and loader
         run: make windows
 
+      - name: Cross-compile 64-bit plugin and loader
+        run: make windows64
+
       - name: Verify PE32 and static runtime
         run: |
           file dist/chromasub_krkr.dll dist/chromasub_loader.exe
@@ -37,6 +40,24 @@ jobs:
             exit 1
           fi
 
+      - name: Verify PE32+ and static runtime
+        run: |
+          file dist/chromasub_krkr64.dll dist/chromasub_loader64.exe
+          file dist/chromasub_krkr64.dll | grep -q "PE32+"
+          file dist/chromasub_loader64.exe | grep -q "PE32+"
+          echo "DLL imports:"
+          x86_64-w64-mingw32-objdump -p dist/chromasub_krkr64.dll | grep "DLL Name"
+          echo "EXE imports:"
+          x86_64-w64-mingw32-objdump -p dist/chromasub_loader64.exe | grep "DLL Name"
+          if x86_64-w64-mingw32-objdump -p dist/chromasub_krkr64.dll | grep -qiE "libgcc|libstdc\+\+|libwinpthread"; then
+            echo "DLL depends on MinGW runtime"
+            exit 1
+          fi
+          if x86_64-w64-mingw32-objdump -p dist/chromasub_loader64.exe | grep -qiE "libgcc|libstdc\+\+|libwinpthread"; then
+            echo "EXE depends on MinGW runtime"
+            exit 1
+          fi
+
       - name: Run unit tests
         run: make test
 
@@ -47,5 +68,7 @@ jobs:
           path: |
             dist/chromasub_krkr.dll
             dist/chromasub_loader.exe
+            dist/chromasub_krkr64.dll
+            dist/chromasub_loader64.exe
             dist/fonts/
             config.example.json

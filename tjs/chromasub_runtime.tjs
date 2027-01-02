@@ -1711,8 +1711,9 @@ try {
 }  // end first-install guard
 
 try {
-    if (global.ChromaSub.installed) {
-        var receipt = ["ready"];
-        receipt.save(global.__ChromaSubLogStorage + ".ready", "u");
+    var receipt = ["engine"];
+    if (typeof global.ChromaSub != "undefined" && global.ChromaSub !== void && global.ChromaSub.installed) {
+        receipt = ["ready"];
     }
+    receipt.save(global.__ChromaSubLogStorage + ".ready", "u");
 } catch (eReceipt) { Debug.message("ChromaSub status: " + eReceipt.message); }
