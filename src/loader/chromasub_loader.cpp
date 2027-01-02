@@ -49,13 +49,17 @@ std::wstring default_dll_path() {
     return loader_dir() + L"\\" + CHROMASUB_DLL_NAME;
 }
 
-bool is_32bit_process(HANDLE proc) {
+bool process_matches_loader(HANDLE proc) {
     SYSTEM_INFO si{};
     GetNativeSystemInfo(&si);
-    if (si.wProcessorArchitecture == PROCESSOR_ARCHITECTURE_INTEL) return true;
     BOOL wow = FALSE;
     if (!IsWow64Process(proc, &wow)) return false;
+#ifdef _WIN64
+    return wow == FALSE;
+#else
+    if (si.wProcessorArchitecture == PROCESSOR_ARCHITECTURE_INTEL) return true;
     return wow == TRUE;
+#endif
 }
 
 struct FoundWindow {
@@ -69,7 +73,7 @@ BOOL CALLBACK EnumFindKrkr(HWND hwnd, LPARAM lp) {
         if (!IsWindowVisible(hwnd)) return TRUE;
         wchar_t cls[128] = {};
         GetClassNameW(hwnd, cls, 127);
-        if (wcscmp(cls, CHROMASUB_WNDCLASS) != 0) return TRUE;
+        if (!chromasub_is_main_wndclass(cls)) return TRUE;
         DWORD pid = 0;
         GetWindowThreadProcessId(hwnd, &pid);
         found->push_back(FoundWindow{hwnd, pid});
@@ -155,8 +159,8 @@ bool inject_dll(DWORD pid, const std::wstring& dllPath) {
         println("OpenProcess 失败: " + std::to_string(GetLastError()));
         return false;
     }
-    if (!is_32bit_process(proc)) {
-        println("目标进程不是 32 位 Kirikiri，已跳过。");
+    if (!process_matches_loader(proc)) {
+        println("目标进程位数与当前 loader 不匹配，已跳过。");
         CloseHandle(proc);
         return false;
     }
@@ -276,9 +280,9 @@ DWORD pid_from_launch(const std::wstring& path) {
         for (auto& w : wins) {
             HANDLE proc = OpenProcess(PROCESS_QUERY_INFORMATION, FALSE, w.pid);
             if (!proc) continue;
-            bool ok32 = is_32bit_process(proc);
+            bool match = process_matches_loader(proc);
             CloseHandle(proc);
-            if (ok32) return w.pid;
+            if (match) return w.pid;
         }
         Sleep(250);
     }
@@ -286,7 +290,11 @@ DWORD pid_from_launch(const std::wstring& path) {
 }
 
 void usage() {
+#ifdef _WIN64
+    println("ChromaSub 64-bit Kirikiri loader");
+#else
     println("ChromaSub 32-bit Kirikiri loader");
+#endif
     println("用法:");
     println("  chromasub_loader.exe --attach");
     println("  chromasub_loader.exe --pid <pid>");
@@ -306,9 +314,9 @@ bool pick_target(DWORD explicitPid, DWORD& pid, HWND& hwnd) {
     for (auto& w : wins) {
         HANDLE proc = OpenProcess(PROCESS_QUERY_INFORMATION, FALSE, w.pid);
         if (!proc) continue;
-        bool ok32 = is_32bit_process(proc);
+        bool match = process_matches_loader(proc);
         CloseHandle(proc);
-        if (ok32) {
+        if (match) {
             pid = w.pid;
             hwnd = w.hwnd;
             return true;
@@ -356,7 +364,7 @@ int run_loader(int argc, wchar_t** argv) {
         println("正在启动: " + wide_to_utf8(launchPath));
         pid = pid_from_launch(launchPath);
         if (!pid) return 2;
-        println("等待 TVPMainWindow / 插件就绪...");
+        println("等待 Kirikiri 主窗口 / 插件就绪...");
         wait_until_ready(pid, 30000);
         hwnd = find_window_for_pid(pid);
         if (!hwnd) {
@@ -367,7 +375,7 @@ int run_loader(int argc, wchar_t** argv) {
             }
         }
         if (!hwnd) {
-            println("未找到 TVPMainWindow");
+            println("未找到 Kirikiri 主窗口");
             return 3;
         }
         mode = "attach";
@@ -375,17 +383,17 @@ int run_loader(int argc, wchar_t** argv) {
 
     if (mode == "attach") {
         if (!pick_target(pidArg ? pidArg : pid, pid, hwnd)) {
-            println("未发现正在运行的 32 位 Kirikiri 窗口 (TVPMainWindow)");
+            println("未发现正在运行且位数匹配的 Kirikiri 主窗口");
             return 3;
         }
         println("目标 PID=" + std::to_string(pid));
         if (!module_loaded(pid, CHROMASUB_DLL_NAME)) {
             if (GetFileAttributesW(dll.c_str()) == INVALID_FILE_ATTRIBUTES) {
-                println("找不到 chromasub_krkr.dll: " + wide_to_utf8(dll));
+                println("找不到 " + wide_to_utf8(CHROMASUB_DLL_NAME) + ": " + wide_to_utf8(dll));
                 return 4;
             }
             if (!inject_dll(pid, dll)) return 5;
-            println("已注入 chromasub_krkr.dll");
+            println("已注入 " + wide_to_utf8(CHROMASUB_DLL_NAME));
         } else {
             println("插件已加载，检查运行状态");
         }
@@ -398,7 +406,7 @@ int run_loader(int argc, wchar_t** argv) {
     }
 
     if (!pick_target(pidArg, pid, hwnd)) {
-        println("未发现 TVPMainWindow");
+        println("未发现 Kirikiri 主窗口");
         return 3;
     }
 
