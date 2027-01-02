@@ -518,3 +518,41 @@ for(const main of [0,1,2]) for(const sub of [undefined,0,1,2]) {
     }
 }
 console.log("speaker spacing and native position restoration passed");
+
+// Exercise the same TJS persistence and cache invalidation code with memory files.
+const hairCode=source.slice(source.indexOf("function csReadHairColors"),source.indexOf("function csSamplePortrait"))
+    .replaceAll("%[]","{}").replaceAll(".count",".length").replaceAll(".add(",".push(")
+    .replace(/\bvoid\b/g,"undefined").replaceAll(".substring(", ".substr(");
+const files={saved:["#123456乙"]};
+const hair={__csEditPath:"temp",__csHairPath:"saved",csIntToHex:n=>"#"+n.toString(16).padStart(6,"0"),
+    ChromaSub:{enabled:true,currentKey:"甲",currentSpeaker:"甲",hairColor:0x778899,cache:{甲:1},
+        cfg:{colorOverrides:{甲:"#abcdef"}}},
+    csOnSpeaker(){this.painted=true;},csEachMessage0(){}};
+Object.assign(hair,Function("global","Storages",hairCode+
+    ";return {csReadHairColors,csLoadHairColors,csBeginHairEdit,csStageHairEdit,csFinishHairEdit,csOverrideColor};")
+    (hair,{isExistentStorage:path=>path in files}));
+try {
+    Array.prototype.save=function(path){files[path]=[...this];};
+    Array.prototype.load=function(path){this.push(...files[path]);};
+    hair.csBeginHairEdit();
+    assert.deepEqual(files.temp,["#778899甲"]);
+    hair.csStageHairEdit(0x0080ff);
+    files.saved=files.temp;
+    hair.csFinishHairEdit();
+    assert.equal(hair.csOverrideColor("甲"),"#0080ff");
+    assert.equal(hair.csOverrideColor("乙"),"#123456");
+    assert.deepEqual(hair.ChromaSub.cache,{});
+    assert.ok(hair.painted);
+    hair.painted=false;
+    hair.ChromaSub.currentKey="乙";
+    hair.csStageHairEdit(-1);
+    files.saved=files.temp;
+    hair.csFinishHairEdit();
+    assert.equal(hair.csOverrideColor("甲"),"#abcdef");
+    assert.equal(hair.csOverrideColor("乙"),"#123456");
+    assert.equal(hair.painted,false);
+} finally {
+    delete Array.prototype.save;
+    delete Array.prototype.load;
+}
+console.log("manual hair color persistence, speaker isolation and reset passed");

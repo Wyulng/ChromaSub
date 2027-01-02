@@ -657,8 +657,73 @@ function csFindPortrait(speakerKey) {
     return face;
 }
 
+// Each line contains a fixed-width RGB value followed by the normalized
+// speaker key. Treat the file as data only, never as executable script.
+function csReadHairColors() {
+    var lines = [];
+    if (Storages.isExistentStorage(global.__csHairPath)) lines.load(global.__csHairPath);
+    return lines;
+}
+
+function csLoadHairColors() {
+    var colors = %[];
+    var lines = global.csReadHairColors();
+    for (var i=0; i<lines.count; i++) {
+        var row = lines[i];
+        if (row.length > 7 && row.charAt(0) == "#")
+            colors[row.substring(7)] = row.substring(0,7);
+    }
+    global.ChromaSub.manualColors = colors;
+}
+
+function csBeginHairEdit() {
+    var cs=global.ChromaSub;
+    cs.editKey = cs.enabled ? cs.currentKey : "";
+    var lines = [];
+    lines.add(global.csIntToHex(cs.hairColor) + cs.editKey);
+    lines.save(global.__csEditPath,"u");
+}
+
+function csStageHairEdit(rgb) {
+    var key=global.ChromaSub.editKey;
+    if (key == "" || key.indexOf("\n") >= 0 || key.indexOf("\r") >= 0) return;
+    var old=global.csReadHairColors(), lines=[];
+    for (var i=0; i<old.count; i++) {
+        if (old[i].length > 7 && old[i].substring(7) != key) lines.add(old[i]);
+    }
+    if (rgb >= 0) lines.add(global.csIntToHex(rgb)+key);
+    if (!lines.count) lines.add("");
+    lines.save(global.__csEditPath,"u");
+}
+
+function csFinishHairEdit() {
+    var cs=global.ChromaSub;
+    global.csLoadHairColors();
+    cs.cache = %[];
+    if (!cs.enabled || cs.currentKey != cs.editKey) return;
+    global.csOnSpeaker(cs.currentSpeaker);
+    global.csEachMessage0(function(ml, tag) {
+        try {
+            var name=ml.nameLayer;
+            if (name.__csLabelSerial == global.ChromaSub.serial && name.__csLabels.count) {
+                name.fillRect(0,0,name.width,name.height,0);
+                for (var i=0; i<name.__csLabels.count; i++) {
+                    var item=name.__csLabels[i];
+                    global.csSubtitleInk(name,item[0],item[1],item[2],item[3],item[4],global.csSubtitleColor(),item[5]);
+                }
+            }
+        } catch (eLabel) { global.csLog("hair label: "+eLabel.message); }
+        try {
+            if (ml.textLayer.__csSerial == global.ChromaSub.serial && ml.textLayer.__csRows.count)
+                global.csSubtitlePaint(ml.textLayer);
+        } catch (ePaint) { global.csLog("hair repaint: "+ePaint.message); }
+    });
+}
+
 function csOverrideColor(key) {
     try {
+        var manual = global.ChromaSub.manualColors;
+        if (manual !== void && manual[key] !== void) return manual[key];
         var ov = global.ChromaSub.cfg.colorOverrides;
         if (ov === void || ov === null) return void;
         if (ov[key] !== void) return ov[key];
@@ -1348,6 +1413,7 @@ function csWrapDrawText(layer, tag) {
         layer.__csMode = "";
         layer.__csRows = [];
         layer.__csReported = false;
+        layer.__csLabelSerial = -1;
         layer.__chromasubInDraw = false;
         layer.__chromasubOrigDrawText = orig;
         layer.drawText = function(x, y, text, color, opa, aa, sl, sc, sw, ox, oy) {
@@ -1361,6 +1427,15 @@ function csWrapDrawText(layer, tag) {
                         var edge=int(2 * cfg.outlineStrength + 0.5);
                         var size=global.csClamp(int(32 * cfg.speakerFontScale + 0.5), 24, 40);
                         global.csSubtitleInk(self,x,y,text,size,edge,global.csSubtitleColor(),global.kag.languageType);
+                        // Keep localized name runs for recoloring without replaying the dialogue.
+                        if (self.__csLabelSerial !== global.ChromaSub.serial) {
+                            self.__csLabelSerial=global.ChromaSub.serial;
+                            self.__csLabels=[];
+                        }
+                        var labels=self.__csLabels;
+                        var j=0;
+                        while (j<labels.count && (labels[j][0]!=x || labels[j][1]!=y)) j++;
+                        labels[j]=[x,y,text,size,edge,global.kag.languageType];
                         return;
                     } catch (eName) {}
                 }
@@ -1694,6 +1769,7 @@ global.ChromaSub.reload = function(cfg) {
             try { if (cfg.speakerFontScale !== void) global.ChromaSub.cfg.speakerFontScale = cfg.speakerFontScale; } catch (e7) {}
             try { if (cfg.colorOverrides !== void) global.ChromaSub.cfg.colorOverrides = cfg.colorOverrides; } catch (e8) {}
         }
+        try { global.csLoadHairColors(); } catch (eHair) { global.csLog("hair load: "+eHair.message); }
         global.ChromaSub.enabled = global.ChromaSub.cfg.enabled ? true : false;
         global.ChromaSub.cache = %[];
         global.ChromaSub.install();
