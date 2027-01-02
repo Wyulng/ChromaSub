@@ -68,6 +68,7 @@ static volatile LONG g_started = 0;
 static volatile LONG g_ready = 0;
 static volatile LONG g_inTjs = 0;
 static volatile LONG g_unloading = 0;
+static volatile LONG g_altF8Held = 0;
 static UINT_PTR g_timer = 0;
 static FILETIME g_cfgWrite{};
 static HANDLE g_initThread = nullptr;
@@ -631,17 +632,32 @@ static void ui_unload() {
     }
 }
 
+static bool alt_f8_chord() {
+    return (GetKeyState(VK_MENU) & 0x8000) && !(GetKeyState(VK_SHIFT) & 0x8000) &&
+           !(GetKeyState(VK_CONTROL) & 0x8000);
+}
+
 static LRESULT CALLBACK SubclassProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     try {
-        // Local to this game window. Ignore keyboard auto-repeat and leave
-        // plain F8 (and all other modifiers) to the game.
-        if (msg == WM_KEYDOWN && wp == VK_F8 && g_ready && !g_unloading &&
-            GetForegroundWindow() == hwnd && (GetKeyState(VK_CONTROL) & 0x8000) &&
-            !(GetKeyState(VK_SHIFT) & 0x8000) && !(GetKeyState(VK_MENU) & 0x8000)) {
-            if (!(lp & (1L << 30)) && !g_inTjs)
-                exec_tjs_utf8("global.ChromaSub.toggle();");
-            return 0;
+        // Alt+F8 arrives as WM_SYSKEYDOWN / WM_SYSKEYUP. Swallow only that
+        // chord, ignore auto-repeat, and leave plain F8 plus every other Alt
+        // combination to the game or Windows.
+        const bool f8_down = (msg == WM_SYSKEYDOWN || msg == WM_KEYDOWN) && wp == VK_F8;
+        const bool f8_up = (msg == WM_SYSKEYUP || msg == WM_KEYUP) && wp == VK_F8;
+        if ((f8_down || f8_up) && g_ready && !g_unloading && GetForegroundWindow() == hwnd) {
+            const bool held = InterlockedCompareExchange(&g_altF8Held, 0, 0) != 0;
+            if (f8_down && alt_f8_chord()) {
+                InterlockedExchange(&g_altF8Held, 1);
+                if (!(lp & (1L << 30)) && !g_inTjs)
+                    exec_tjs_utf8("global.ChromaSub.toggle();");
+                return 0;
+            }
+            if (f8_up && held) {
+                InterlockedExchange(&g_altF8Held, 0);
+                return 0;
+            }
         }
+        if (f8_up) InterlockedExchange(&g_altF8Held, 0);
         if (msg == WM_CHROMASUB_PING) {
             return g_ready ? (LRESULT)CHROMASUB_PING_MAGIC : 0;
         }
