@@ -1,5 +1,6 @@
 #include <commdlg.h>
 #include <dlgs.h>
+#include <colordlg.h>
 
 // Keep manual corrections separate from config.json and scoped to this game.
 static std::string hair_path() {
@@ -17,7 +18,46 @@ static std::string edit_path() {
 struct HairPicker {
     std::wstring title;
     bool reset = false;
+    bool sampling = false;
+    HWND game = nullptr;
 };
+
+static constexpr int kEyedropper = 0x4310;
+
+static void add_eyedropper(HWND dlg) {
+    // CC_FULLOPEN leaves the expand button disabled. Reuse its rectangle
+    // and font rather than assuming any particular dialog language or DPI.
+    HWND expand = GetDlgItem(dlg, COLOR_MIX);
+    RECT r{};
+    if (!expand || !GetWindowRect(expand, &r)) return;
+    MapWindowPoints(nullptr, dlg, reinterpret_cast<POINT*>(&r), 2);
+    HWND button = CreateWindowExW(0, L"BUTTON", L"吸管取色 · 点击游戏画面",
+        WS_CHILD | WS_TABSTOP | BS_PUSHBUTTON, r.left, r.top, r.right-r.left, r.bottom-r.top,
+        dlg, reinterpret_cast<HMENU>(kEyedropper), g_hinst, nullptr);
+    if (!button) return;
+    SendMessageW(button, WM_SETFONT, SendMessageW(expand, WM_GETFONT, 0, 0), FALSE);
+    ShowWindow(expand, SW_HIDE);
+    ShowWindow(button, SW_SHOW);
+}
+
+static void stop_sampling(HWND dlg, HairPicker* state) {
+    state->sampling = false;
+    if (GetCapture() == dlg) ReleaseCapture();
+    SetWindowRgn(dlg, nullptr, TRUE);
+    SetCursor(LoadCursorW(nullptr, MAKEINTRESOURCEW(32512)));
+}
+
+static COLORREF game_pixel(HWND game) {
+    POINT pt{};
+    RECT client{};
+    if (!GetCursorPos(&pt) || !ScreenToClient(game, &pt) ||
+        !GetClientRect(game, &client) || !PtInRect(&client, pt)) return CLR_INVALID;
+    HDC dc = GetDC(game);
+    if (!dc) return CLR_INVALID;
+    COLORREF pixel = GetPixel(dc, pt.x, pt.y);
+    ReleaseDC(game, dc);
+    return pixel;
+}
 
 static UINT_PTR CALLBACK hair_hook(HWND dlg, UINT msg, WPARAM wp, LPARAM lp) {
     if (msg == WM_INITDIALOG) {
@@ -25,10 +65,48 @@ static UINT_PTR CALLBACK hair_hook(HWND dlg, UINT msg, WPARAM wp, LPARAM lp) {
         SetWindowLongPtrW(dlg, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(state));
         SetWindowTextW(dlg, state->title.c_str());
         SetDlgItemTextW(dlg, pshHelp, L"恢复默认");
+        add_eyedropper(dlg);
+        return FALSE;
+    }
+    auto state = reinterpret_cast<HairPicker*>(GetWindowLongPtrW(dlg, GWLP_USERDATA));
+    if (!state) return FALSE;
+    if (state->sampling) {
+        if (msg == WM_MOUSEMOVE || msg == WM_SETCURSOR) {
+            SetCursor(LoadCursorW(nullptr, MAKEINTRESOURCEW(32515)));
+            return TRUE;
+        }
+        if (msg == WM_LBUTTONDOWN || msg == WM_RBUTTONDOWN) return TRUE;
+        if (msg == WM_LBUTTONUP) {
+            COLORREF pixel = game_pixel(state->game);
+            if (pixel == CLR_INVALID) return TRUE;
+            stop_sampling(dlg, state);
+            SendMessageW(dlg, RegisterWindowMessageW(SETRGBSTRINGW), 0, pixel);
+            return TRUE;
+        }
+        if (msg == WM_RBUTTONUP || msg == WM_CANCELMODE || msg == WM_CAPTURECHANGED ||
+            msg == WM_CLOSE || (msg == WM_ACTIVATE && LOWORD(wp) == WA_INACTIVE) ||
+            (msg == WM_COMMAND && (LOWORD(wp) == IDCANCEL || LOWORD(wp) == IDOK))) {
+            stop_sampling(dlg, state);
+            return TRUE;
+        }
+    }
+    if (msg == WM_COMMAND && LOWORD(wp) == kEyedropper) {
+        // Keep the modal dialog active for Escape and capture the click so
+        // the game cannot interpret it as advancing the current sentence.
+        SetCapture(dlg);
+        if (GetCapture() != dlg) return TRUE;
+        HRGN empty = CreateRectRgn(0,0,0,0);
+        if (!empty || !SetWindowRgn(dlg, empty, TRUE)) {
+            if (empty) DeleteObject(empty);
+            ReleaseCapture();
+            return TRUE;
+        }
+        state->sampling = true;
+        SetCursor(LoadCursorW(nullptr, MAKEINTRESOURCEW(32515)));
+        return TRUE;
     }
     if (msg == WM_COMMAND && LOWORD(wp) == pshHelp) {
-        auto state = reinterpret_cast<HairPicker*>(GetWindowLongPtrW(dlg, GWLP_USERDATA));
-        if (state) state->reset = true;
+        state->reset = true;
         EndDialog(dlg, IDCANCEL);
         return TRUE;
     }
@@ -67,6 +145,7 @@ static void edit_hair(HWND owner) {
     std::wstring hex(row,7);
     unsigned rgb = wcstoul(hex.c_str()+1,nullptr,16);
     HairPicker state{L"ChromaSub · " + std::wstring(row+7) + L" · 发色 " + hex};
+    state.game = owner;
     static COLORREF custom[16] = {};
     CHOOSECOLORW cc{};
     cc.lStructSize=sizeof(cc);
