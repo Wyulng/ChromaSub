@@ -14,7 +14,7 @@ OBJDUMP_WIN ?= i686-w64-mingw32-objdump
 HOST_FLAGS := -std=c++17 -O0 -g -Wall -Wextra -Isrc
 WIN_FLAGS := -std=c++17 -Os -s -Wall -Wextra -Wno-cast-function-type -Isrc -D_WIN32_WINNT=0x0601
 STATIC := -static -static-libgcc -static-libstdc++
-WIN_LIBS := -luser32 -lgdi32 -lkernel32
+WIN_LIBS := -luser32 -lgdi32 -lcomdlg32 -lkernel32
 
 COMMON_SRC := src/common/color.cpp src/common/config.cpp src/common/json.cpp src/common/kanji.cpp src/common/diag.cpp src/common/lifecycle.cpp
 

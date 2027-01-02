@@ -492,6 +492,8 @@ static bool load_dialogue_font() {
     return true;
 }
 
+#include "hair_picker.hpp"
+
 static std::string build_boot_script() {
     chromasub::ensure_default_config(chromasub::config_path());
     chromasub::Config cfg;
@@ -515,6 +517,8 @@ static std::string build_boot_script() {
     // Always send the runtime. The TJS first-install guard reloads in place and
     // never installs drawName / processCh / drawText hooks a second time.
     tjs += load_dialogue_font() ? "global.__csSmiley = true;\n" : "global.__csSmiley = false;\n";
+    tjs += "global.__csHairPath = \"" + tjs_escape_path(chromasub::win_path_to_storage(hair_path())) + "\";\n";
+    tjs += "global.__csEditPath = \"" + tjs_escape_path(chromasub::win_path_to_storage(edit_path())) + "\";\n";
     tjs += kChromasubRuntimeTjs;
     return tjs;
 }
@@ -632,32 +636,31 @@ static void ui_unload() {
     }
 }
 
-static bool alt_f8_chord() {
+static bool alt_only_chord() {
     return (GetKeyState(VK_MENU) & 0x8000) && !(GetKeyState(VK_SHIFT) & 0x8000) &&
            !(GetKeyState(VK_CONTROL) & 0x8000);
 }
 
 static LRESULT CALLBACK SubclassProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     try {
-        // Alt+F8 arrives as WM_SYSKEYDOWN / WM_SYSKEYUP. Swallow only that
-        // chord, ignore auto-repeat, and leave plain F8 plus every other Alt
-        // combination to the game or Windows.
-        const bool f8_down = (msg == WM_SYSKEYDOWN || msg == WM_KEYDOWN) && wp == VK_F8;
-        const bool f8_up = (msg == WM_SYSKEYUP || msg == WM_KEYUP) && wp == VK_F8;
-        if ((f8_down || f8_up) && g_ready && !g_unloading && GetForegroundWindow() == hwnd) {
-            const bool held = InterlockedCompareExchange(&g_altF8Held, 0, 0) != 0;
-            if (f8_down && alt_f8_chord()) {
-                InterlockedExchange(&g_altF8Held, 1);
-                if (!(lp & (1L << 30)) && !g_inTjs)
-                    exec_tjs_utf8("global.ChromaSub.toggle();");
-                return 0;
-            }
-            if (f8_up && held) {
-                InterlockedExchange(&g_altF8Held, 0);
+        if (wp == VK_F8 || wp == VK_F9) {
+            static volatile LONG altF9Held = 0;
+            auto held = wp == VK_F8 ? &g_altF8Held : &altF9Held;
+            if ((msg == WM_SYSKEYUP || msg == WM_KEYUP) && InterlockedExchange(held, 0)) return 0;
+            if ((msg == WM_SYSKEYDOWN || msg == WM_KEYDOWN) && g_ready && !g_unloading &&
+                GetForegroundWindow() == hwnd && alt_only_chord()) {
+                InterlockedExchange(held, 1);
+                if (!(lp & (1L << 30)) && !g_inTjs && !editingHair) {
+                    if (wp == VK_F8) exec_tjs_utf8("global.ChromaSub.toggle();");
+                    else {
+                        InterlockedExchange(held, 0);
+                        edit_hair(hwnd);
+                    }
+                }
                 return 0;
             }
         }
-        if (f8_up) InterlockedExchange(&g_altF8Held, 0);
+        if (editingHair && (msg == WM_CHROMASUB_UNLOAD || msg == WM_CHROMASUB_RELOAD)) return 0;
         if (msg == WM_CHROMASUB_PING) {
             return g_ready ? (LRESULT)CHROMASUB_PING_MAGIC : 0;
         }
@@ -674,7 +677,7 @@ static LRESULT CALLBACK SubclassProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) 
             return 1;
         }
         if (msg == WM_TIMER && wp == 0x4353) {
-            if (!g_unloading && !g_inTjs) {
+            if (!editingHair && !g_unloading && !g_inTjs) {
                 FILETIME now = config_mtime();
                 if (CompareFileTime(&now, &g_cfgWrite) != 0) {
                     logf("config.json changed; hot reload");

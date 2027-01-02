@@ -170,7 +170,7 @@ def main() -> int:
         fail("plugin must refuse duplicate WndProc subclassing")
     if "WM_SYSKEYDOWN" not in plugin or "WM_SYSKEYUP" not in plugin or "VK_MENU" not in plugin:
         fail("plugin shortcut must handle Alt+F8 as a system key")
-    if "alt_f8_chord" not in plugin or "GetKeyState(VK_MENU)" not in plugin:
+    if "VK_F9" not in plugin or "alt_only_chord" not in plugin or "GetKeyState(VK_MENU)" not in plugin:
         fail("plugin shortcut must require Alt+F8")
     if "GetKeyState(VK_CONTROL) & 0x8000) &&" in plugin:
         fail("plugin shortcut must not stay on Ctrl+F8")

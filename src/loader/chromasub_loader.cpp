@@ -428,8 +428,10 @@ int run_loader(int argc, wchar_t** argv) {
             println("插件未附加，无需卸载");
             return 0;
         }
-        send_msg(hwnd, WM_CHROMASUB_UNLOAD);
-        wait_for_unready(pid, 40);
+        if (!send_msg(hwnd, WM_CHROMASUB_UNLOAD) || !wait_for_unready(pid, 40)) {
+            println("插件仍在使用中，请先关闭调色板再卸载");
+            return 6;
+        }
         Sleep(50);
         if (!free_dll(pid)) {
             println("FreeLibrary 失败，窗口过程应已恢复");
