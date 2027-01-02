@@ -1118,14 +1118,61 @@ function csSubtitleWrap(line, limit, layer=void, size=0, language=1) {
     return parts;
 }
 
+// Classify the engine's original face once per native row, before styling.
+// Do not infer a language from a generic pan-CJK or Latin fallback family.
+function csNativeFontLanguage(face) {
+    if (face === void || face === null) return -1;
+    var upper="ABCDEFGHIJKLMNOPQRSTUVWXYZＡＢＣＤＥＦＧＨＩＪＫＬＭＮＯＰＱＲＳＴＵＶＷＸＹＺａｂｃｄｅｆｇｈｉｊｋｌｍｎｏｐｑｒｓｔｕｖｗｘｙｚ";
+    var lower="abcdefghijklmnopqrstuvwxyz";
+    var key="";
+    for (var i=0; i<face.length; i++) {
+        var ch=face.charAt(i);
+        if (ch==",") {
+            if (key!="") break;
+            continue;
+        }
+        if (" @　-_\t".indexOf(ch)>=0) continue;
+        var n=upper.indexOf(ch);
+        key+=n<0 ? ch : lower.charAt(n%26);
+    }
+    if (key=="" || key.indexOf("|")>=0) return -1;
+    var names=[
+        "|源ノ角ゴシック|源ノ明朝|msgothic|mspgothic|msuigothic|msmincho|mspmincho|msゴシック|mspゴシック|ms明朝|msp明朝|"+
+        "yugothic|yugothicui|yumincho|游ゴシック|游明朝|meiryo|meiryoui|メイリオ|メイリオui|"+
+        "ipagothic|ipapgothic|ipamincho|ipapmincho|ipaexgothic|ipaexmincho|ipaゴシック|ipapゴシック|ipa明朝|ipap明朝|ipaexゴシック|ipaex明朝|"+
+        "hiraginosans|ヒラギノ角ゴシック|ヒラギノ角ゴpro|ヒラギノ角ゴpron|ヒラギノ明朝pro|ヒラギノ明朝pron|bizudgothic|bizudpgothic|bizudmincho|bizudpmincho|"+
+        "notosansjp|notoserifjp|notosanscjkjp|notoserifcjkjp|sourcehansansjp|sourcehansansj|sourcehanserifjp|sourcehanserifj|",
+        "|思源黑体|思源宋体|微软雅黑|微软雅黑ui|microsoftyahei|microsoftyaheiui|宋体|新宋体|simsun|nsimsun|simsunextb|黑体|simhei|"+
+        "仿宋|仿宋gb2312|fangsong|fangsonggb2312|楷体|楷体gb2312|kaiti|kaitigb2312|等线|dengxian|幼圆|youyuan|隶书|lisu|"+
+        "得意黑|smileysans|苹方简|苹方简体|pingfangsc|notosanssc|notoserifsc|notosanscjksc|notoserifcjksc|sourcehansanssc|sourcehansanscn|sourcehanserifsc|sourcehanserifcn|",
+        "|思源黑體|思源宋體|微軟正黑體|微軟正黑體ui|microsoftjhenghei|microsoftjhengheiui|細明體|新細明體|mingliu|pmingliu|mingliuextb|pmingliuextb|"+
+        "mingliuhkscs|mingliuhkscsextb|細明體hkscs|標楷體|dfkaisb|蘋方繁|蘋方港|pingfangtc|pingfanghk|"+
+        "notosanstc|notoseriftc|notosanshk|notoserifhk|notosanscjktc|notoserifcjktc|notosanscjkhk|notoserifcjkhk|"+
+        "sourcehansanstc|sourcehansanstw|sourcehansanshk|sourcehanseriftc|sourcehanseriftw|sourcehanserifhk|"
+    ];
+    var styles=["","bolditalic","bold","semibold","demibold","extrabold","regular","medium","normal","black","heavy","light","extralight","thin","italic","oblique","b","r","m","l","w3","w4","w5","w6","w7","w8","w9"];
+    for (var j=0; j<styles.count; j++) {
+        var len=key.length-styles[j].length;
+        if (len<=0 || key.substring(len)!=styles[j]) continue;
+        var family="|"+key.substring(0,len)+"|";
+        for (var lang=0; lang<names.count; lang++)
+            if (names[lang].indexOf(family)>=0) return lang;
+    }
+    return -1;
+}
+
 function csSubtitleLayout(layer) {
     var rows = layer.__csRows;
     var primary = "", secondary = "";
     var sub = global.csSecondary();
-    // Both first rows start at the left margin; wrapped rows are indented.
-    var split = sub < 0 ? rows.count : 1;
+    // Unquoted narration may wrap flush left in both languages. Use
+    // native language markers even before the secondary stream starts.
+    var split = rows.count;
     for (var b = 1; sub >= 0 && b < rows.count; b++) {
-        if (rows[b].chars.count > 0 && rows[b].offset < 7) { split = b; break; }
+        if (!rows[b].chars.count) continue;
+        var lang = rows[b].nativeLang;
+        if (lang === global.kag.languageType) continue;
+        if (lang === sub || rows[b].offset < 7) { split = b; break; }
     }
     for (var r = 0; r < rows.count; r++) {
         var row = rows[r];
@@ -1282,7 +1329,10 @@ function csSubtitleGlyph(layer,x,y,text,color) {
     if(r<0 || r>6) return;
     while(rows.count<=r) rows.add(%[offset:0,chars:[]]);
     var row=rows[r];
-    if(row.chars.count==0) row.offset=x-468;
+    if (row.chars.count==0) {
+        row.offset=x-468;
+        row.nativeLang = sub<0 ? -1 : global.csNativeFontLanguage(layer.font.face);
+    }
     var added = global.csStoreGlyph(row, x, text);
     if (row.chars.count == 0) return;
     if (!added) {
