@@ -301,6 +301,21 @@ static FILETIME config_mtime() {
     return ft;
 }
 
+// Register the bundled face only in this game process, once across config reloads.
+static std::wstring g_fontPath;
+static bool load_dialogue_font() {
+    if (!g_fontPath.empty()) return true;
+    wchar_t path[MAX_PATH];
+    DWORD n = GetModuleFileNameW(g_hinst, path, MAX_PATH);
+    if (!n || n >= MAX_PATH) return false;
+    std::wstring file(path, n);
+    file.resize(file.find_last_of(L"\\/") + 1);
+    file += L"fonts\\SmileySans-Oblique.ttf";
+    if (!AddFontResourceExW(file.c_str(), FR_PRIVATE, nullptr)) return false;
+    g_fontPath.swap(file);
+    return true;
+}
+
 static std::string build_boot_script() {
     chromasub::ensure_default_config(chromasub::config_path());
     chromasub::Config cfg;
@@ -323,6 +338,7 @@ static std::string build_boot_script() {
     tjs += "\";\n";
     // Always send the runtime. The TJS first-install guard reloads in place and
     // never installs drawName / processCh / drawText hooks a second time.
+    tjs += load_dialogue_font() ? "global.__csSmiley = true;\n" : "global.__csSmiley = false;\n";
     tjs += kChromasubRuntimeTjs;
     return tjs;
 }
@@ -418,6 +434,10 @@ static void ui_unload() {
         }
         restore_wndproc();
         InterlockedExchange(&g_ready, 0);
+        if (!g_fontPath.empty()) {
+            RemoveFontResourceExW(g_fontPath.c_str(), FR_PRIVATE, nullptr);
+            g_fontPath.clear();
+        }
         g_life.end_unload();
         logf("UI unload complete");
     } catch (...) {
@@ -429,6 +449,15 @@ static void ui_unload() {
 
 static LRESULT CALLBACK SubclassProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     try {
+        // Local to this game window. Ignore keyboard auto-repeat and leave
+        // plain F8 (and all other modifiers) to the game.
+        if (msg == WM_KEYDOWN && wp == VK_F8 && g_ready && !g_unloading &&
+            GetForegroundWindow() == hwnd && (GetKeyState(VK_CONTROL) & 0x8000) &&
+            !(GetKeyState(VK_SHIFT) & 0x8000) && !(GetKeyState(VK_MENU) & 0x8000)) {
+            if (!(lp & (1L << 30)) && !g_inTjs)
+                exec_tjs_utf8("global.ChromaSub.toggle();");
+            return 0;
+        }
         if (msg == WM_CHROMASUB_PING) {
             return g_ready ? (LRESULT)CHROMASUB_PING_MAGIC : 0;
         }

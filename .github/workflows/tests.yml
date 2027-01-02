@@ -47,4 +47,5 @@ jobs:
           path: |
             dist/chromasub_krkr.dll
             dist/chromasub_loader.exe
+            dist/fonts/
             config.example.json

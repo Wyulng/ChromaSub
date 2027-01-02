@@ -30,6 +30,8 @@ $(BUILD) $(DIST):
 	mkdir -p $@
 
 windows: embed | $(DIST)
+	mkdir -p $(DIST)/fonts
+	cp fonts/SmileySans-Oblique.ttf fonts/LICENSE $(DIST)/fonts/
 	$(CXX_WIN) $(WIN_FLAGS) -shared -o $(DIST)/chromasub_krkr.dll \
 		src/plugin/chromasub_krkr.cpp $(COMMON_SRC) \
 		src/plugin/chromasub_krkr.def \

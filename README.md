@@ -31,7 +31,7 @@ chromasub_krkr.dll
         ├─ 子类化 TVPMainWindow，用 WM_APP 把 TJS 执行限制在 UI 线程
         └─ 嵌入 chromasub_runtime.tjs
              ├─ 跟踪说话人 / 旁白
-             ├─ 挂钩 messages[0].textLayer / nameLayer（lineLayer 与消息层自身作兼容回退）
+             ├─ 挂钩 messages[0].textLayer（lineLayer 与消息层自身作兼容回退）
              ├─ 优先读取角色立绘，必要时使用隐藏的子图层采样场景中央
              └─ Style A：白字 + 深饱和描边 + 克制微光，并支持双语字号缩放
 ```
@@ -82,6 +82,12 @@ chromasub_loader.exe --detach
 
 《橘光柠水随想曲》可用 `--launch` 指向汉化启动器；loader 会等待真正的 `TVPMainWindow`（通常是 32 位 `limelight_lj.exe`）再注入。
 
+## 游戏内快捷开关
+
+通过 `--launch` 启动游戏或用 `--attach` 加载插件后，在游戏窗口按 **Ctrl + F8** 切换美化字幕与原版字幕。长按只切换一次。支持 `redrawText` 的游戏会立即重绘当前台词。快捷键仅在插件已加载、游戏窗口位于前台时生效。
+
+快捷键不修改配置文件。重载配置或重新启动后，插件使用 `config.json` 的 `enabled` 值。
+
 ## config.json
 
 首次运行会自动写出默认配置。示例见仓库中的 `config.example.json`。
@@ -115,7 +121,7 @@ chromasub_loader.exe --detach
 
 汉化版的日语、简体中文、繁体中文都可作主语言。副语言选“无”或与主语言相同时只绘制主语言。两种语言不同时，副语言在上、主语言放大在下。用游戏的 X 键交换主次。切换语言会重建字符缓存。
 
-- 1920 像素宽的剧情正文层使用相同的姓名色块、白字、角色色描边和微光。日语使用 Yu Gothic，简中使用微软雅黑，繁中使用 Microsoft JhengHei。
+- 说话人保留游戏原生的【名字】和位置，沿用主字幕字体、描边与微光，不添加底图。1920 像素宽的剧情正文层使用白字、角色色描边和微光。日语使用 Yu Gothic，简中使用[得意黑 v2.0.1](https://github.com/atelier-anchor/smiley-sans/releases/tag/v2.0.1)（随 DLL 保留同目录下的 `fonts/` 文件夹及 SIL OFL 1.1 许可证，仅在游戏进程内加载，加载失败时使用微软雅黑），繁中使用 Microsoft JhengHei。正文栏相对整个画面水平居中，逐字显示时每行从固定左边界向右追加，双语模式预留两行副字幕空间，句末不重新居中，简中得意黑加粗，默认主字幕增大 3 像素、副字幕增大 2 像素。
 - 主语言以 39 × mainLangFontScale 计算字号，默认约 44 个内部像素。fontSize 大于零时优先使用指定字号。副语言使用 26 × subLangFontScale，默认约 31 个内部像素。
 - 主副语言的起始字号范围分别为 34–48、26–34。长句会缩小以留出按钮区域。outlineStrength 调整主语言描边，副语言使用 2 个内部像素。glowStrength 为零时关闭微光。
 - 插件保留游戏逐字输出的间隔，关闭临时小字的淡入效果。排版按实测的行起点、缩进和字距还原。其他版本补丁、特殊排版或非标准字距可能需要重新校准。
