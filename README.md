@@ -46,12 +46,18 @@ chromasub_krkr.dll / chromasub_krkr64.dll
 - `plugin.log.tjs` 记录最近 64 条脚本事件，包括说话人、取色结果和各文字层首次绘制。出现 `runtime installed` 表示正文层已安装。翻页后检查 `draw fore.text` 或 `draw back.text`。
 - `plugin.log.ready` 为运行时确认文件。内容为 `ready` 表示对话挂钩已安装；内容为 `engine` 表示 TJS 已执行，但当前宿主没有完成对话挂钩。旧版外部字幕配置请先备份，再使用本项目的配置字段。已绘制的文字通常从下一句开始更新。
 
+## 简体中文缺字回退
+
+简中正文、简中副字幕和简中姓名优先用得意黑。构建时通过 FontTools 读取随附 TTF 的 Unicode 字符表。遇到缺字时用系统微软雅黑加粗、倾斜并缩至原字号的约 91%，沿用相同的描边与微光。连续同字体的字合并绘制，按实际字宽衔接。日文和繁体中文保持原有字体。
+
+微软雅黑不随插件分发。系统没有微软雅黑或两款字体都不含目标字符时，显示结果取决于系统与游戏的字体支持。更换得意黑文件后需重新构建 DLL。Windows 上可用 `python -m pip install fonttools` 安装构建依赖。
+
 ## 交叉编译
 
 在 Ubuntu 上：
 
 ```bash
-sudo apt-get install -y mingw-w64 g++ make python3
+sudo apt-get install -y mingw-w64 g++ make python3 python3-fonttools
 make windows
 make windows64
 ```
@@ -135,7 +141,7 @@ chromasub_loader64.exe --detach
 
 汉化版的日语、简体中文、繁体中文都可作主语言。副语言选“无”或与主语言相同时只绘制主语言。两种语言不同时，副语言在上、主语言放大在下。用游戏的 X 键交换主次。切换语言会重建字符缓存。
 
-- 说话人保留游戏原生的【名字】和位置，沿用主字幕字体、描边与微光，不添加底图。1920 像素宽的剧情正文层使用白字、角色色描边和微光。日语使用 Yu Gothic，简中使用[得意黑 v2.0.1](https://github.com/atelier-anchor/smiley-sans/releases/tag/v2.0.1)（随 DLL 保留同目录下的 `fonts/` 文件夹及 SIL OFL 1.1 许可证，仅在游戏进程内加载，加载失败时使用微软雅黑），繁中使用 Microsoft JhengHei。正文栏相对整个画面水平居中，逐字显示时每行从固定左边界向右追加，双语模式预留两行副字幕空间，句末不重新居中，简中得意黑加粗，默认主字幕增大 3 像素、副字幕增大 2 像素。
+- 说话人保留游戏原生的【名字】和横向位置，姓名层与首行字幕间距不足时自动上移，关闭美化后恢复原位，沿用主字幕字体、描边与微光，不添加底图。1920 像素宽的剧情正文层使用白字、角色色描边和微光。日语使用 Yu Gothic，简中使用[得意黑 v2.0.1](https://github.com/atelier-anchor/smiley-sans/releases/tag/v2.0.1)（随 DLL 保留同目录下的 `fonts/` 文件夹及 SIL OFL 1.1 许可证，仅在游戏进程内加载，加载失败时使用微软雅黑），繁中使用 Microsoft JhengHei。简中、日语和繁中的主副字幕按绘制字体的实际像素宽度换行，1920 像素画面从横坐标 400 开始，行宽上限为 1200 像素。仅在无法测量时按字号估算。逐字显示时每行从固定左边界向右追加，双语模式预留两行副字幕空间，句末不重新居中，简中得意黑加粗，默认主字幕增大 3 像素、副字幕增大 2 像素。
 - 主语言以 39 × mainLangFontScale 计算字号，默认约 44 个内部像素。fontSize 大于零时优先使用指定字号。副语言使用 26 × subLangFontScale，默认约 31 个内部像素。
 - 主副语言的起始字号范围分别为 34–48、26–34。长句会缩小以留出按钮区域。outlineStrength 调整主语言描边，副语言使用 2 个内部像素。glowStrength 为零时关闭微光。
 - 插件保留游戏逐字输出的间隔，关闭临时小字的淡入效果。排版按实测的行起点、缩进和字距还原。其他版本补丁、特殊排版或非标准字距可能需要重新校准。

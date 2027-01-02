@@ -24,7 +24,7 @@ all: windows test
 
 embed: src/plugin/embed_tjs.h
 
-src/plugin/embed_tjs.h: tjs/chromasub_runtime.tjs src/plugin/embed_tjs.py
+src/plugin/embed_tjs.h: tjs/chromasub_runtime.tjs src/plugin/embed_tjs.py fonts/SmileySans-Oblique.ttf
 	python3 src/plugin/embed_tjs.py
 
 $(BUILD) $(DIST):
